@@ -393,6 +393,11 @@
     }
   }
   .profile__invoice-link { display: inline-block; padding: 0.35rem 0; font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: #b8a44e; text-underline-offset: 3px; }
+  .profile__verify { margin: 0 0 2rem; padding: 1.1rem 1.2rem; border: 1px solid rgba(184, 164, 78, 0.45); background: rgba(233, 219, 144, 0.08); }
+  .profile__verify[hidden], .profile__verify-msg[hidden] { display: none; }
+  .profile__verify-text { font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: 0.8rem; line-height: 1.7; margin: 0 0 0.8rem; }
+  .profile__verify-btn { min-height: 44px; padding: 0 1.4rem; background: transparent; border: 1px solid #b8a44e; color: inherit; font-family: 'Montserrat', sans-serif; font-size: 0.65rem; letter-spacing: 0.18em; text-transform: uppercase; cursor: pointer; }
+  .profile__verify-msg { margin: 0.7rem 0 0; font-size: 0.75rem; opacity: 0.8; }
 </style>
 {% endblock %}
 
@@ -401,6 +406,12 @@
 <main class="profile">
   <h1 class="profile__heading">My Account</h1>
   <button class="profile__logout" onclick="localStorage.removeItem('maison_auth'); window.location.href='/login';">Sign Out</button>
+
+  <div class="profile__verify" id="verifyBanner" hidden>
+    <p class="profile__verify-text">Please verify your email address. We sent you a link: it keeps your account secure and makes sure your order updates reach you.</p>
+    <button type="button" class="profile__verify-btn" id="verifyResend">Send the email again</button>
+    <p class="profile__verify-msg" id="verifyMsg" hidden></p>
+  </div>
 
   <!-- Personal Info -->
   <section class="profile__section" data-animate>
@@ -592,6 +603,20 @@
     /* ═══════════════════════════════════════
        LOAD PROFILE
        ═══════════════════════════════════════ */
+    var verifyBtn = document.getElementById('verifyResend');
+    if (verifyBtn && !verifyBtn.dataset.bound) {
+      verifyBtn.dataset.bound = '1';
+      verifyBtn.addEventListener('click', function () {
+        var msg = document.getElementById('verifyMsg');
+        verifyBtn.disabled = true;
+        fetch('/api/auth/resend-verification', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token } })
+          .then(function (r) { return r.json(); })
+          .then(function (d) { msg.textContent = d.verified ? 'Your email is verified. Thank you.' : (d.message || 'Sent.'); msg.hidden = false; })
+          .catch(function () { msg.textContent = 'Something went wrong. Please try again.'; msg.hidden = false; })
+          .finally(function () { verifyBtn.disabled = false; });
+      });
+    }
+
     function loadProfile() {
       fetch('/api/profile', {
         headers: { 'Authorization': 'Bearer ' + token }
@@ -615,6 +640,10 @@
 
         /* Populate order history */
         renderOrders(data.orders || []);
+
+        /* Email not verified yet: banner with a resend button */
+        var vb = document.getElementById('verifyBanner');
+        if (vb) vb.hidden = data.email_verified !== false;
       })
       .catch(function(err) {
         console.error('Profile fetch error:', err);

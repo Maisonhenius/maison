@@ -120,6 +120,29 @@ def send_signup_confirmation(to_email: str, confirmation_link: str, name: str = 
     })
 
 
+def send_verify_email(to_email: str, verify_link: str, name: str = "", reminder: bool = False):
+    """'Please verify your email' (account already works; this only proves the address).
+    Sent at sign-up and again as a reminder until the link is clicked."""
+    e = html.escape
+    body = ((f"Dear {e(name)},<br><br>" if name else "")
+            + ("A gentle reminder: please verify your email address. " if reminder else
+               "Welcome to Maison Henius. Your account is ready to use. ")
+            + "To keep your account secure and receive your order updates, please confirm this is your email address.<br><br>"
+            + "It takes one click.")
+    return resend.Emails.send({
+        "from": FROM_EMAIL,
+        "to": [to_email],
+        "subject": ("Reminder: Verify Your Email" if reminder else "Verify Your Email") + " \u2014 Maison Henius",
+        "html": _base_html(
+            headline="Verify Your Email",
+            body_content=body,
+            cta_text="Verify My Email",
+            cta_url=verify_link,
+            footer_note="If you did not create a Maison Henius account, you can ignore this email.",
+        ),
+    })
+
+
 def send_password_reset(to_email: str, reset_link: str):
     """Send branded password reset email via Resend."""
     return resend.Emails.send({

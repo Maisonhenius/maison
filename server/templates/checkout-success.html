@@ -247,7 +247,7 @@
             <span class="success-order__item-name">{{ item.name }}</span>
             <span class="success-order__item-qty">x{{ item.quantity }}</span>
           </div>
-          <span class="success-order__item-price">${{ item.price * item.quantity }}</span>
+          <span class="success-order__item-price">${{ "%.2f"|format((item.price or 0)|float * (item.quantity or 1)|int) }}</span>
         </div>
         {% endfor %}
 

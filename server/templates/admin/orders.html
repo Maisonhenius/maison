@@ -489,17 +489,28 @@
           return li;
         }
 
-        var sep = totalLine('Subtotal', order.subtotal);
+        var sep = totalLine('Products', order.subtotal);
         sep.style.borderTop = '1px solid #ddd';
         sep.style.marginTop = '0.5rem';
         sep.style.paddingTop = '0.5rem';
         ul.appendChild(sep);
-        ul.appendChild(totalLine('Shipping' + (order.shipping_zone ? ' (' + order.shipping_zone + ')' : ''), order.shipping));
-        if (parseFloat(order.door_to_door_fee || 0) > 0) ul.appendChild(totalLine('Door-to-door delivery', order.door_to_door_fee));
-        if (parseFloat(order.additional_fee || 0) > 0) ul.appendChild(totalLine(order.additional_label || 'Additional charges', order.additional_fee));
-        if (parseFloat(order.tax_amount || 0) > 0) ul.appendChild(totalLine('Taxes' + (order.tax_label ? ' (' + order.tax_label + ')' : ''), order.tax_amount));
-        if (parseFloat(order.discount_amount || 0) > 0) ul.appendChild(totalLine('Discounts', -parseFloat(order.discount_amount)));
+        ul.appendChild(totalLine('Delivery', order.shipping));
         ul.appendChild(totalLine('Total', order.total, true));
+        /* Invoice breakdown (prices include taxes + duties) */
+        (order.invoice_lines || []).forEach(function (l, idx) {
+          var li = totalLine(l.label, l.amount);
+          li.style.fontSize = '0.85em';
+          if (idx === 0) { li.style.marginTop = '0.6rem'; li.style.borderTop = '1px dashed #e5e5e5'; li.style.paddingTop = '0.5rem'; }
+          ul.appendChild(li);
+        });
+        if (order.invoice_url) {
+          var invLi = document.createElement('li');
+          invLi.className = 'order-detail__item';
+          var invA = document.createElement('a');
+          invA.href = order.invoice_url; invA.target = '_blank'; invA.rel = 'noopener'; invA.textContent = 'Open invoice';
+          invA.style.cssText = 'color:#8a7a32;font-size:0.85em;padding:0.4rem 0;display:inline-block';
+          invLi.appendChild(invA); ul.appendChild(invLi);
+        }
       }
 
       right.appendChild(ul);

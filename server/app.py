@@ -21,6 +21,7 @@ import mimetypes
 import traceback
 from stripe import StripeClient, Webhook, SignatureVerificationError
 import email_service
+from countries import COUNTRIES, REGIONS
 
 # --- Async DB helpers ---
 #
@@ -523,7 +524,8 @@ async def checkout(request: Request):
     return templates.TemplateResponse(
         request=request,
         name="checkout.html",
-        context={**get_context(), "coming_soon": CHECKOUT_COMING_SOON},
+        context={**get_context(), "coming_soon": CHECKOUT_COMING_SOON,
+                 "sale_countries": await _sale_countries(), "us_states": sorted(REGIONS["US"].items(), key=lambda x: x[1])},
     )
 
 @app.get("/login", response_class=HTMLResponse)
@@ -840,7 +842,8 @@ async def admin_auth_callback(request: Request):
 # --- Stripe Checkout API ---
 
 _STEP3_ORDER_COLUMNS = ("door_to_door_fee", "additional_fee", "additional_label", "tax_amount",
-                        "tax_label", "discount_amount", "shipping_zone")
+                        "tax_label", "discount_amount", "shipping_zone", "product_net", "duty_amount",
+                        "other_fees_amount", "delivery_net", "price_breakdown")
 
 
 async def _insert_order(row: dict):
@@ -1024,13 +1027,13 @@ async def _create_order_from_stripe_session(stripe_session, source: str = "webho
     if not validated_items:
         return None
 
-    def _m(k, default=0.0):
-        try:
-            return _cents(meta.get(k, default))
-        except Exception:
-            return _cents(default)
-    shipping = _m("q_ship", LEGACY_FLAT_SHIPPING)
-    d2d, additional, tax = _m("q_d2d"), _m("q_add"), _m("q_tax")
+    # The breakdown the customer saw at checkout (stored in the Stripe session).
+    try:
+        qm = json.loads(meta.get("q") or "{}")
+    except Exception:
+        qm = {}
+    num = lambda k, d=0.0: _cents(qm.get(k, d)) if isinstance(qm.get(k, d), (int, float, str)) else _cents(d)
+    delivery = num("d", LEGACY_DELIVERY_FEE)
     order_id = _new_order_id()
 
     order_data = {
@@ -1050,14 +1053,14 @@ async def _create_order_from_stripe_session(stripe_session, source: str = "webho
         },
         "items": validated_items,
         "subtotal": calculated_subtotal,
-        "shipping": shipping,
-        "door_to_door_fee": d2d,
-        "additional_fee": additional,
-        "additional_label": meta.get("q_add_label", ""),
-        "tax_amount": tax,
-        "tax_label": meta.get("q_tax_label", ""),
-        "shipping_zone": meta.get("q_zone", ""),
-        "total": _cents(calculated_subtotal + shipping + d2d + additional + tax),
+        "shipping": delivery,
+        "delivery_net": num("dn", delivery),
+        "product_net": num("n", calculated_subtotal),
+        "tax_amount": num("t"),
+        "tax_label": str(qm.get("tl") or "")[:200],
+        "duty_amount": num("u"),
+        "other_fees_amount": num("f"),
+        "total": _cents(calculated_subtotal + delivery),
         "status": "confirmed",
         "stripe_session_id": session_id,
     }
@@ -1168,17 +1171,11 @@ async def create_checkout_session(request: Request):
     address = customer.get("address", {})
     instructions = str(customer.get("instructions") or "").strip()[:300]
 
-    # Step 3: shipping, door-to-door, additional charges and tax for this country,
-    # worked out on the server (the same numbers the checkout page showed).
-    quote = await _checkout_quote(address.get("country", ""), calculated_subtotal)
+    # Prices already include this country's taxes + duties; the delivery fee is added
+    # on top. Worked out on the server (the same numbers the checkout page showed).
+    quote = await _checkout_quote(address.get("country", ""), calculated_subtotal, address.get("state", ""))
     if not quote.get("ok"):
         return JSONResponse({"error": quote.get("error", "We cannot deliver to this country yet.")}, status_code=400)
-    for label, amount in (("Door-to-door delivery", quote["door_to_door"]),
-                          (quote["additional_label"], quote["additional"]),
-                          (quote["tax_label"] or "Tax", quote["tax"])):
-        if amount > 0:
-            line_items.append({"price_data": {"currency": "usd", "product_data": {"name": label},
-                                              "unit_amount": int(round(amount * 100))}, "quantity": 1})
 
     # Auto-save first checkout address to user's profile if they have none.
     # This way the next time they checkout, the address autofills from their saved
@@ -1224,13 +1221,9 @@ async def create_checkout_session(request: Request):
         "shipping_country": address.get("country", ""),
         "items_json": json.dumps([{"id": i["id"], "quantity": i["quantity"]} for i in validated_items]),
         "instructions": instructions,
-        "q_zone": quote["zone"][:100],
-        "q_ship": f"{quote['shipping']:.2f}",
-        "q_d2d": f"{quote['door_to_door']:.2f}",
-        "q_add": f"{quote['additional']:.2f}",
-        "q_add_label": quote["additional_label"][:100],
-        "q_tax": f"{quote['tax']:.2f}",
-        "q_tax_label": quote["tax_label"][:100],
+        "q": json.dumps({"d": quote["delivery"], "dn": quote["delivery_net"], "n": quote["product_net"],
+                         "t": quote["taxes"], "u": quote["duties"], "f": quote["fees"],
+                         "tl": quote["tax_label"][:150]}, separators=(",", ":")),
     }
 
     try:
@@ -1245,8 +1238,8 @@ async def create_checkout_session(request: Request):
                 "shipping_options": [{
                     "shipping_rate_data": {
                         "type": "fixed_amount",
-                        "fixed_amount": {"amount": int(round(quote["shipping"] * 100)), "currency": "usd"},
-                        "display_name": "Shipping" + (f" \u00b7 {quote['zone']}" if quote["zone"] else ""),
+                        "fixed_amount": {"amount": int(round(quote["delivery"] * 100)), "currency": "usd"},
+                        "display_name": "Delivery",
                     },
                 }],
                 "customer_email": customer["email"],
@@ -1286,14 +1279,7 @@ async def create_checkout_session(request: Request):
                 },
                 "items": validated_items,
                 "subtotal": calculated_subtotal,
-                "shipping": quote["shipping"],
-                "door_to_door_fee": quote["door_to_door"],
-                "additional_fee": quote["additional"],
-                "additional_label": quote["additional_label"],
-                "tax_amount": quote["tax"],
-                "tax_label": quote["tax_label"],
-                "shipping_zone": quote["zone"],
-                "total": quote["total"],
+                **_quote_order_fields(quote),
                 "status": "pending",
                 "stripe_session_id": session.id,
             })
@@ -1433,10 +1419,16 @@ async def get_profile(request: Request):
         profile_data = dict(profile.data) if profile.data and isinstance(profile.data, dict) else {}
         profile_data["email"] = user_email
 
+        order_rows = []
+        for o in (orders.data or []):
+            o = dict(o)
+            if o.get("status") in ("confirmed", "shipped", "delivered"):
+                o["invoice_url"] = invoice_url(o["id"])
+            order_rows.append(o)
         return JSONResponse({
             "profile": profile_data,
             "addresses": addresses.data,
-            "orders": orders.data,
+            "orders": order_rows,
         })
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -1962,6 +1954,9 @@ def _order_view(o: dict, staff: Staff) -> dict:
         "tax_label": o.get("tax_label") or "",
         "discount": float(o.get("discount_amount") or 0),
         "total": float(o.get("total") or 0),
+        # Invoice breakdown: Product price, Taxes, Customs duties, (Other fees), Delivery
+        "lines": [{"label": l, "amount": a} for l, a in _invoice_lines(o)],
+        "declared_value": _cents(o["product_net"]) if o.get("product_net") is not None else float(o.get("subtotal") or 0),
     }
     view = {
         "id": o.get("id"),
@@ -1998,8 +1993,10 @@ def _order_view(o: dict, staff: Staff) -> dict:
         for i in view["items"]:
             i.pop("unit_price", None)
             i.pop("line_total", None)
-        view["charges"] = {"declared_value": charges["subtotal"]}
+        view["charges"] = {"declared_value": charges["declared_value"]}
     if staff.role in ("owner", "admin"):
+        if o.get("status") in FULFILMENT_ORDER_STATUSES:
+            view["invoice_url"] = invoice_url(o["id"])
         charged = round(charges["shipping"] + charges["door_to_door"] + charges["additional"], 2)
         a1, a2 = view["shipment"]["actual_shipping_cost"], view["shipment"]["actual_additional_cost"]
         actual = None if a1 is None and a2 is None else round((a1 or 0) + (a2 or 0), 2)
@@ -2833,11 +2830,7 @@ async def stock_decision(move_id: str, request: Request):
 # Email detail follows the owner's choice: order, products, SKU, quantities, city,
 # country, declared value. Phone, email and street address stay in the portal.
 
-_COUNTRY_NAMES = {
-    "JO": "Jordan", "AE": "United Arab Emirates", "SA": "Saudi Arabia", "KW": "Kuwait", "BH": "Bahrain",
-    "OM": "Oman", "QA": "Qatar", "LB": "Lebanon", "EG": "Egypt", "US": "United States",
-    "GB": "United Kingdom", "FR": "France", "DE": "Germany",
-}
+_COUNTRY_NAMES = COUNTRIES
 _BACKGROUND_TASKS: set = set()  # keep references so background email tasks aren't garbage-collected
 
 
@@ -2986,7 +2979,8 @@ async def _send_customer_confirmation(order_id: str) -> None:
         if not o or not o.get("customer_email"):
             return
         ok, pid, err = await _send_with_retry(email_service.send_order_confirmation, o["customer_email"],
-                                              o.get("customer_name", ""), o, f"{SITE_URL}/profile")
+                                              o.get("customer_name", ""), o, _invoice_lines(o),
+                                              invoice_url(order_id, absolute=True))
         await _log_notification(order_id, "customer_confirmation", o["customer_email"], "sent" if ok else "failed", err, pid)
     except Exception as e:
         print(f"[notify] customer confirmation for {order_id} failed: {e}")
@@ -3045,13 +3039,17 @@ async def admin_set_order_emails(staff_id: str, request: Request):
     return JSONResponse({"success": True})
 
 
-# ── Step 3: shipping zones, door-to-door fee, taxes per delivery country (migration 016) ──
+# ── Prices include taxes + duties; delivery on top (migration 017, owner decision 2026-11-28) ──
 # ONE function prices every checkout (_checkout_quote): the checkout page shows it,
-# create-session charges it through Stripe, and the order stores it. The browser's
-# numbers are never trusted. Owners edit zones + taxes on /admin/shipping.
+# create-session charges it through Stripe, the order stores it and the invoice
+# prints it. The website price already INCLUDES the delivery country's taxes and
+# duties: they are worked out backwards from it. The delivery fee is added on top
+# (and already includes any tax marked "also on delivery"). Owners edit countries,
+# delivery fees and charges on /admin/pricing.
 
-CHECKOUT_COUNTRIES = ["JO", "AE", "SA", "KW", "BH", "OM", "QA", "LB", "EG", "US", "GB", "FR", "DE"]
-LEGACY_FLAT_SHIPPING = 25.0  # used only if the shipping tables are not set up yet
+DEFAULT_SALE_COUNTRIES = ["JO", "AE", "SA", "KW", "BH", "OM", "QA", "LB", "EG", "US", "GB", "FR", "DE"]
+LEGACY_DELIVERY_FEE = 25.0  # used only if database update 017 has not been run
+CHARGE_KINDS = {"tax": "Taxes", "duty": "Customs duties", "fee": "Other fees"}
 
 
 def _cents(x) -> float:
@@ -3060,46 +3058,87 @@ def _cents(x) -> float:
     return float(Decimal(str(x or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-async def _shipping_config():
-    """(zones, taxes) or (None, None) when the migration hasn't been run yet."""
+def _split_inclusive(amount, rules: list):
+    """Split an amount that ALREADY INCLUDES `rules` into (net, [amount per rule]).
+    A % rule is worked out on the net value, or (compound) on the net value plus the
+    charges listed above it. Fixed rules are fixed amounts. Each part is rounded to
+    the cent and the net takes the remainder, so the parts always add up exactly."""
+    from decimal import Decimal, ROUND_HALF_UP
+    q = lambda d: d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    total = Decimal(str(amount or 0))
+    mult, acc, fixed = [], Decimal(0), Decimal(0)
+    for r in rules:
+        v = Decimal(str(r.get("value") or 0))
+        if r.get("method") == "fixed":
+            mult.append(None); fixed += v
+        else:
+            x = (Decimal(1) + acc if r.get("compound") else Decimal(1)) * v / 100
+            mult.append(x); acc += x
+    scale = Decimal(1)
+    if fixed > total and fixed > 0:  # fixed charges bigger than the price: share it out
+        scale, fixed = total / fixed, total
+    net = (total - fixed) / (Decimal(1) + acc)
+    parts = [q(net * x) if x is not None else q(Decimal(str(r.get("value") or 0)) * scale)
+             for r, x in zip(rules, mult)]
+    return float(total - sum(parts, Decimal(0))), [float(p) for p in parts]
+
+
+async def _pricing_config():
+    """({country: row}, [charges]) or (None, None) when update 017 hasn't been run."""
     try:
-        zones_res, tax_res = await asyncio.gather(
-            _db(supabase.table("shipping_zones").select("*").order("sort")),
-            _db(supabase.table("country_taxes").select("*")),
+        c_res, ch_res = await asyncio.gather(
+            _db(supabase.table("sale_countries").select("*")),
+            _db(supabase.table("country_charges").select("*").order("sort")),
         )
-        return (zones_res.data or []), {r["country"]: r for r in (tax_res.data or [])}
+        return {r["country"]: r for r in (c_res.data or [])}, (ch_res.data or [])
     except Exception as e:
-        print(f"[shipping] config unavailable, using the flat rate: {e}")
+        print(f"[pricing] config unavailable, using the flat delivery fee: {e}")
         return None, None
 
 
-async def _checkout_quote(country: str, subtotal: float) -> dict:
-    """Everything the customer pays for delivery to `country`, itemised."""
-    country = (country or "").upper()
-    zones, taxes = await _shipping_config()
-    q = {"ok": True, "country": country, "zone": "", "subtotal": _cents(subtotal), "shipping": 0.0,
-         "door_to_door": 0.0, "additional": 0.0, "additional_label": "Additional charges",
-         "tax": 0.0, "tax_label": "", "tax_rate": 0.0, "tax_on_delivery": False, "discount": 0.0}
-    if zones is None:  # tables not created yet: behave exactly like before step 3
-        q.update(shipping=LEGACY_FLAT_SHIPPING, zone="Standard")
+async def _sale_countries() -> list:
+    """[(code, name)] customers can choose at checkout, A to Z."""
+    countries, _ = await _pricing_config()
+    codes = DEFAULT_SALE_COUNTRIES if countries is None else [c for c, r in countries.items() if r.get("enabled")]
+    return sorted(((c, COUNTRIES.get(c, c)) for c in codes), key=lambda x: x[1])
+
+
+async def _checkout_quote(country: str, subtotal: float, region: str = "") -> dict:
+    """What the customer pays for delivery to `country` (and US state `region`), and
+    the breakdown of that price for the invoice."""
+    country, region = (country or "").upper(), (region or "").upper()
+    countries, charges = await _pricing_config()
+    subtotal = _cents(subtotal)
+    if countries is None:  # update 017 not run yet: behave like before
+        if country not in DEFAULT_SALE_COUNTRIES:
+            return {"ok": False, "country": country, "error": "Please choose a delivery country."}
+        row, rules = {"delivery_fee": LEGACY_DELIVERY_FEE}, []
     else:
-        zone = next((z for z in zones if z.get("active") and country in (z.get("countries") or [])), None)
-        if not zone:
-            name = _COUNTRY_NAMES.get(country, country or "this country")
+        row = countries.get(country)
+        if not row or not row.get("enabled"):
+            name = COUNTRIES.get(country, "this country") if country else "this country"
             return {"ok": False, "country": country,
                     "error": f"We do not deliver to {name} yet. Please choose another delivery country, or contact us."}
-        q.update(zone=zone.get("name", ""), shipping=_cents(zone.get("shipping_fee")),
-                 door_to_door=_cents(zone.get("door_to_door_fee")), additional=_cents(zone.get("additional_fee")),
-                 additional_label=zone.get("additional_label") or "Additional charges")
-        t = (taxes or {}).get(country)
-        if t and float(t.get("rate") or 0) > 0:
-            rate = float(t["rate"])
-            on_delivery = bool(t.get("applies_to_delivery"))
-            base = q["subtotal"] + ((q["shipping"] + q["door_to_door"] + q["additional"]) if on_delivery else 0)
-            q.update(tax=_cents(base * rate / 100), tax_rate=rate, tax_on_delivery=on_delivery,
-                     tax_label=f"{t.get('tax_name') or 'Tax'} {rate:g}%")
-    q["total"] = _cents(q["subtotal"] + q["shipping"] + q["door_to_door"] + q["additional"] + q["tax"] - q["discount"])
-    return q
+        rules = [r for r in charges if r.get("country") == country and r.get("region", "") in ("", region)]
+        rules.sort(key=lambda r: (r.get("sort") or 0))
+    delivery = _cents(row.get("delivery_fee"))
+    net, parts = _split_inclusive(subtotal, rules)
+    d_rules = [r for r in rules if r.get("on_delivery") and r.get("method") != "fixed"]
+    d_net, d_parts = _split_inclusive(delivery, d_rules)
+    by_rule = {id(r): p for r, p in zip(rules, parts)}
+    for r, p in zip(d_rules, d_parts):
+        by_rule[id(r)] = _cents(by_rule[id(r)] + p)
+    lines = [{"name": r.get("name", ""), "kind": r.get("kind", "tax"), "amount": by_rule[id(r)]}
+             for r in rules if by_rule[id(r)] > 0]
+    sums = {k: _cents(sum(l["amount"] for l in lines if l["kind"] == k)) for k in CHARGE_KINDS}
+    return {
+        "ok": True, "country": country, "region": region,
+        "subtotal": subtotal, "delivery": delivery, "total": _cents(subtotal + delivery),
+        "product_net": _cents(net), "delivery_net": _cents(d_net),
+        "taxes": sums["tax"], "duties": sums["duty"], "fees": sums["fee"],
+        "lines": lines,
+        "tax_label": ", ".join(l["name"] for l in lines if l["kind"] == "tax"),
+    }
 
 
 def _new_order_id() -> str:
@@ -3107,6 +3146,15 @@ def _new_order_id() -> str:
     import secrets
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return "MH-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + "".join(secrets.choice(alphabet) for _ in range(4))
+
+
+def _quote_order_fields(q: dict) -> dict:
+    """Order columns that store what the order was sold with."""
+    return {
+        "shipping": q["delivery"], "delivery_net": q["delivery_net"], "product_net": q["product_net"],
+        "tax_amount": q["taxes"], "tax_label": q["tax_label"][:200], "duty_amount": q["duties"],
+        "other_fees_amount": q["fees"], "price_breakdown": q["lines"], "total": q["total"],
+    }
 
 
 @app.post("/api/checkout/quote")
@@ -3118,107 +3166,169 @@ async def checkout_quote(request: Request):
         p = get_product(str(item.get("id") or ""))
         if p:
             subtotal += p["price"] * max(1, min(int(item.get("quantity") or 1), 99))
-    return JSONResponse(await _checkout_quote(str(body.get("country") or ""), subtotal))
+    return JSONResponse(await _checkout_quote(str(body.get("country") or ""), subtotal, str(body.get("region") or "")))
 
 
-# ── Admin: Shipping & taxes page (owners) ──
+# ── Invoice (printable page; link signed so only the customer + owners can open it) ──
 
-@app.get("/admin/shipping", response_class=HTMLResponse)
-async def admin_shipping_page(request: Request):
-    return templates.TemplateResponse(request=request, name="admin/shipping.html", context=get_context())
+def _invoice_key(order_id: str) -> str:
+    import hmac, hashlib
+    secret = (os.environ.get("INVOICE_SECRET") or SUPABASE_SERVICE_ROLE_KEY or "maison").encode()
+    return hmac.new(secret, f"invoice:{order_id}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
-@app.get("/api/admin/shipping")
-async def admin_shipping_get(request: Request):
+def invoice_url(order_id: str, absolute: bool = False) -> str:
+    path = f"/invoice/{quote(order_id)}?k={_invoice_key(order_id)}"
+    return (SITE_URL + path) if absolute else path
+
+
+def _invoice_lines(o: dict) -> list:
+    """[(label, amount)] for the invoice: Product price, Taxes, Customs duties,
+    (Other fees), Delivery. Orders from before update 017 are shown as they were sold."""
+    if o.get("product_net") is not None:
+        rows = [("Product price", o.get("product_net")), ("Taxes", o.get("tax_amount")),
+                ("Customs duties", o.get("duty_amount"))]
+        if float(o.get("other_fees_amount") or 0) > 0:
+            rows.append(("Other fees", o.get("other_fees_amount")))
+        rows.append(("Delivery", o.get("delivery_net") if o.get("delivery_net") is not None else o.get("shipping")))
+    else:
+        delivery = sum(float(o.get(k) or 0) for k in ("shipping", "door_to_door_fee", "additional_fee"))
+        rows = [("Product price", o.get("subtotal")), ("Taxes", o.get("tax_amount")),
+                ("Customs duties", 0), ("Delivery", delivery)]
+    return [(label, _cents(v)) for label, v in rows]
+
+
+templates.env.globals["invoice_lines"] = _invoice_lines
+templates.env.globals["invoice_url"] = invoice_url
+
+
+@app.get("/invoice/{order_id}", response_class=HTMLResponse)
+async def invoice_page(order_id: str, request: Request, k: str = ""):
+    import hmac
+    if not hmac.compare_digest(k or "", _invoice_key(order_id)):
+        return HTMLResponse("Invoice not found.", status_code=404)
+    o = await _load_order(order_id)
+    if not o or o.get("status") not in ("confirmed", "shipped", "delivered"):
+        return HTMLResponse("Invoice not found.", status_code=404)
+    resp = templates.TemplateResponse(request=request, name="invoice.html", context={
+        **get_context(), "order": o, "lines": _invoice_lines(o),
+        "country_name": COUNTRIES.get((o.get("shipping_address") or {}).get("country", ""), ""),
+    })
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+
+# ── Admin: Countries, taxes & duties (owners) ──
+
+@app.get("/admin/shipping")
+async def admin_shipping_old_link():
+    return RedirectResponse("/admin/pricing", status_code=301)
+
+
+@app.get("/admin/pricing", response_class=HTMLResponse)
+async def admin_pricing_page(request: Request):
+    return templates.TemplateResponse(request=request, name="admin/pricing.html", context=get_context())
+
+
+_NOT_SET_UP = "The countries & taxes tables are not set up yet (database update 017)."
+
+
+@app.get("/api/admin/pricing")
+async def admin_pricing_get(request: Request):
     if not await get_admin_user(request):
         return JSONResponse({"error": "Admin access required"}, status_code=401)
-    zones, taxes = await _shipping_config()
-    if zones is None:
-        return JSONResponse({"error": "The shipping tables are not set up yet (database update 016)."}, status_code=503)
+    countries, charges = await _pricing_config()
+    if countries is None:
+        return JSONResponse({"error": _NOT_SET_UP}, status_code=503)
+    keys = ("region", "name", "kind", "method", "value", "compound", "on_delivery", "source_url", "checked_on", "note")
+    out = []
+    for code, row in sorted(countries.items(), key=lambda x: COUNTRIES.get(x[0], x[0])):
+        out.append({"country": code, "name": COUNTRIES.get(code, code), "enabled": bool(row.get("enabled")),
+                    "delivery_fee": float(row.get("delivery_fee") or 0),
+                    "charges": [{k: (float(c[k]) if k == "value" else c.get(k)) for k in keys}
+                                for c in charges if c.get("country") == code]})
     return JSONResponse({
-        "countries": [{"code": c, "name": _COUNTRY_NAMES.get(c, c)} for c in CHECKOUT_COUNTRIES],
-        "zones": [{k: z.get(k) for k in ("id", "name", "countries", "shipping_fee", "door_to_door_fee",
-                                         "additional_fee", "additional_label", "active", "sort")} for z in zones],
-        "taxes": [{"country": c, "tax_name": (taxes.get(c) or {}).get("tax_name", "VAT"),
-                   "rate": float((taxes.get(c) or {}).get("rate") or 0),
-                   "applies_to_delivery": bool((taxes.get(c) or {}).get("applies_to_delivery", True))}
-                  for c in CHECKOUT_COUNTRIES],
+        "all_countries": [{"code": c, "name": n} for c, n in sorted(COUNTRIES.items(), key=lambda x: x[1])],
+        "regions": {c: [{"code": k, "name": v} for k, v in r.items()] for c, r in REGIONS.items()},
+        "countries": out,
     })
 
 
-def _money_in(v, what: str):
+def _money_in(v, what: str, top: float = 100000):
     try:
-        x = _cents(v)
-    except Exception:
-        raise ValueError(f"{what} must be an amount.")
-    if x < 0 or x > 100000:
-        raise ValueError(f"{what} must be between 0 and 100,000.")
+        x = float(v if v not in (None, "") else 0)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} must be a number.")
+    if x < 0 or x > top:
+        raise ValueError(f"{what} must be between 0 and {top:,.0f}.")
     return x
 
 
-@app.put("/api/admin/shipping")
-async def admin_shipping_save(request: Request):
-    """Save all zones + taxes at once (the page sends the whole table)."""
+@app.put("/api/admin/pricing")
+async def admin_pricing_save(request: Request):
+    """Save every country + charge at once (the page sends the whole list)."""
     if not await get_admin_user(request):
         return JSONResponse({"error": "Admin access required"}, status_code=401)
     owner = await _resolve_staff(request)
     who = owner.email if owner else ""
     body = await request.json()
-    zones_in, taxes_in = body.get("zones") or [], body.get("taxes") or []
-    zones, seen = [], {}
+    rows, new_charges, seen = [], [], set()
     try:
-        for i, z in enumerate(zones_in):
-            name = str(z.get("name") or "").strip()[:80]
+        for c in body.get("countries") or []:
+            code = str(c.get("country") or "").upper()
+            name = COUNTRIES.get(code)
             if not name:
-                raise ValueError("Every zone needs a name.")
-            countries = sorted({str(c).upper() for c in (z.get("countries") or []) if str(c).upper() in CHECKOUT_COUNTRIES})
-            active = bool(z.get("active", True))
-            if active:
-                for c in countries:
-                    if c in seen:
-                        raise ValueError(f"{_COUNTRY_NAMES.get(c, c)} is in two active zones ({seen[c]} and {name}).")
-                    seen[c] = name
-            row = {"name": name, "countries": countries, "active": active, "sort": i, "updated_by": who,
-                   "updated_at": _now_iso(),
-                   "shipping_fee": _money_in(z.get("shipping_fee"), f"{name}: shipping fee"),
-                   "door_to_door_fee": _money_in(z.get("door_to_door_fee"), f"{name}: door-to-door fee"),
-                   "additional_fee": _money_in(z.get("additional_fee"), f"{name}: additional charges"),
-                   "additional_label": (str(z.get("additional_label") or "").strip() or "Additional charges")[:60]}
-            if z.get("id"):
-                row["id"] = str(z["id"])
-            zones.append(row)
-        taxes = []
-        for t in taxes_in:
-            c = str(t.get("country") or "").upper()
-            if c not in CHECKOUT_COUNTRIES:
-                continue
-            try:
-                rate = float(t.get("rate") or 0)
-            except (TypeError, ValueError):
-                raise ValueError(f"{_COUNTRY_NAMES.get(c, c)}: the tax rate must be a number.")
-            if rate < 0 or rate > 100:
-                raise ValueError(f"{_COUNTRY_NAMES.get(c, c)}: the tax rate must be between 0 and 100.")
-            taxes.append({"country": c, "tax_name": (str(t.get("tax_name") or "").strip() or "VAT")[:30],
-                          "rate": round(rate, 2), "applies_to_delivery": bool(t.get("applies_to_delivery", True)),
-                          "updated_by": who, "updated_at": _now_iso()})
+                raise ValueError(f"Unknown country: {code or '(empty)'}.")
+            if code in seen:
+                raise ValueError(f"{name} is listed twice.")
+            seen.add(code)
+            rows.append({"country": code, "enabled": bool(c.get("enabled", True)), "updated_by": who, "updated_at": _now_iso(),
+                         "delivery_fee": _cents(_money_in(c.get("delivery_fee"), f"{name}: delivery fee"))})
+            for i, ch in enumerate(c.get("charges") or []):
+                label = str(ch.get("name") or "").strip()[:80]
+                if not label:
+                    raise ValueError(f"{name}: every charge needs a name (e.g. VAT 5%).")
+                kind = ch.get("kind") if ch.get("kind") in CHARGE_KINDS else None
+                method = ch.get("method") if ch.get("method") in ("percent", "fixed") else None
+                if not kind or not method:
+                    raise ValueError(f"{name} – {label}: choose the type and percent / fixed amount.")
+                value = _money_in(ch.get("value"), f"{name} – {label}", 100 if method == "percent" else 100000)
+                region = str(ch.get("region") or "").upper()
+                if region and region not in REGIONS.get(code, {}):
+                    raise ValueError(f"{name} – {label}: unknown state / region {region}.")
+                src = str(ch.get("source_url") or "").strip()[:500]
+                if src and not src.startswith("https://"):
+                    raise ValueError(f"{name} – {label}: the source link must start with https://")
+                checked = str(ch.get("checked_on") or "").strip()[:10] or None
+                if checked:
+                    try:
+                        datetime.strptime(checked, "%Y-%m-%d")
+                    except ValueError:
+                        raise ValueError(f"{name} – {label}: the checked date must be a date.")
+                new_charges.append({"country": code, "region": region, "name": label, "kind": kind, "method": method,
+                                    "value": round(value, 4), "compound": bool(ch.get("compound")) and method == "percent",
+                                    "on_delivery": bool(ch.get("on_delivery")) and method == "percent",
+                                    "source_url": src, "checked_on": checked, "note": str(ch.get("note") or "").strip()[:300],
+                                    "sort": i, "updated_by": who, "updated_at": _now_iso()})
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    current, _ = await _shipping_config()
+    current, old_charges = await _pricing_config()
     if current is None:
-        return JSONResponse({"error": "The shipping tables are not set up yet (database update 016)."}, status_code=503)
-    keep = {z["id"] for z in zones if z.get("id")}
-    for old in current:
-        if old["id"] not in keep:
-            await _db(supabase.table("shipping_zones").delete().eq("id", old["id"]))
-    for z in zones:
-        if z.get("id"):
-            await _db(supabase.table("shipping_zones").update(z).eq("id", z["id"]))
-        else:
-            await _db(supabase.table("shipping_zones").insert(z))
-    if taxes:
-        await _db(supabase.table("country_taxes").upsert(taxes))
-    await _log_staff(owner or who, "shipping_saved", f"{len(zones)} zone(s)", request)
+        return JSONResponse({"error": _NOT_SET_UP}, status_code=503)
+    # New rows first, old ones removed after: a failure part-way never loses the rates.
+    if rows:
+        await _db(supabase.table("sale_countries").upsert(rows))
+    if new_charges:
+        await _db(supabase.table("country_charges").insert(new_charges))
+    for code in set(current) - seen:
+        await _db(supabase.table("sale_countries").delete().eq("country", code))
+    old_ids = [c["id"] for c in old_charges]
+    if old_ids:
+        await _db(supabase.table("country_charges").delete().in_("id", old_ids))
+    await _log_staff(owner or who, "pricing_saved", f"{len(rows)} countries, {len(new_charges)} charges", request)
     return JSONResponse({"success": True})
+
 
 
 # --- Admin API Routes ---
@@ -3233,7 +3343,14 @@ async def get_admin_orders(request: Request):
     result = await _db(
         supabase.table("orders").select("*").order("created_at", desc=True).limit(500)
     )
-    return JSONResponse({"orders": result.data})
+    orders = []
+    for o in (result.data or []):
+        o = dict(o)
+        o["invoice_lines"] = [{"label": l, "amount": v} for l, v in _invoice_lines(o)]
+        if o.get("status") in ("confirmed", "shipped", "delivered"):
+            o["invoice_url"] = invoice_url(o["id"])
+        orders.append(o)
+    return JSONResponse({"orders": orders})
 
 @app.get("/api/admin/messages")
 async def get_admin_messages(request: Request):

@@ -392,6 +392,7 @@
       justify-content: center;
     }
   }
+  .profile__invoice-link { display: inline-block; padding: 0.35rem 0; font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: #b8a44e; text-underline-offset: 3px; }
 </style>
 {% endblock %}
 
@@ -751,6 +752,15 @@
 
         var tdId = document.createElement('td');
         tdId.textContent = order.id || '';
+        if (order.invoice_url) {
+          var inv = document.createElement('a');
+          inv.href = order.invoice_url; inv.target = '_blank'; inv.rel = 'noopener';
+          inv.setAttribute('data-turbo', 'false');
+          inv.className = 'profile__invoice-link';
+          inv.textContent = 'Invoice';
+          tdId.appendChild(document.createElement('br'));
+          tdId.appendChild(inv);
+        }
         tr.appendChild(tdId);
 
         var tdDate = document.createElement('td');

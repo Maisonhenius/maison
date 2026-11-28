@@ -138,6 +138,8 @@
     color: #0a0a08;
   }
 
+  .success-order__invoice { margin-top: 0.9rem; font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: 0.72rem; letter-spacing: 0.03em; color: rgba(10, 10, 8, 0.5); }
+  .success-order__invoice a { color: #8a7a32; text-underline-offset: 3px; }
   .success-order__row--total {
     margin-top: 0.8rem;
     padding-top: 0.8rem;
@@ -250,26 +252,19 @@
         {% endfor %}
 
         <div class="success-order__totals">
-          {% set lines = [("Products", order.subtotal), ("Shipping", order.shipping)] %}
-          {% if (order.door_to_door_fee or 0)|float > 0 %}{% set lines = lines + [("Door-to-door delivery", order.door_to_door_fee)] %}{% endif %}
-          {% if (order.additional_fee or 0)|float > 0 %}{% set lines = lines + [(order.additional_label or "Additional charges", order.additional_fee)] %}{% endif %}
-          {% if (order.tax_amount or 0)|float > 0 %}{% set lines = lines + [("Taxes" ~ (" (" ~ order.tax_label ~ ")" if order.tax_label else ""), order.tax_amount)] %}{% endif %}
-          {% for label, amount in lines %}
           <div class="success-order__row">
-            <span class="success-order__label">{{ label }}</span>
-            <span class="success-order__value">${{ "%.2f"|format((amount or 0)|float) }}</span>
+            <span class="success-order__label">Products</span>
+            <span class="success-order__value">${{ "%.2f"|format((order.subtotal or 0)|float) }}</span>
           </div>
-          {% endfor %}
-          {% if (order.discount_amount or 0)|float > 0 %}
           <div class="success-order__row">
-            <span class="success-order__label">Discounts</span>
-            <span class="success-order__value">−${{ "%.2f"|format(order.discount_amount|float) }}</span>
+            <span class="success-order__label">Delivery</span>
+            <span class="success-order__value">${{ "%.2f"|format((order.shipping or 0)|float) }}</span>
           </div>
-          {% endif %}
           <div class="success-order__row success-order__row--total">
             <span class="success-order__label">Total paid</span>
             <span class="success-order__value">${{ "%.2f"|format((order.total or 0)|float) }}</span>
           </div>
+          <p class="success-order__invoice">Prices include taxes and duties.{% if order.status in ('confirmed', 'shipped', 'delivered') %} <a href="{{ invoice_url(order.id) }}" target="_blank" rel="noopener" data-turbo="false">View your invoice</a>{% endif %}</p>
         </div>
       </div>
 

@@ -1,0 +1,281 @@
+{% extends "admin/layout.html" %}
+{% block title %}Countries, taxes & duties - Maison Henius{% endblock %}
+{% block nav_shipping %}admin__nav-item--active{% endblock %}
+{% block heading %}Countries, taxes & duties{% endblock %}
+
+{% block styles %}
+{% include "admin/_fulfilment_styles.html" %}
+<style>
+  .pr-body [hidden], .ff-field[hidden] { display: none !important; }
+  .pr-top { display: flex; gap: 0.6rem; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-top: 1rem; }
+  .pr-add { display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; }
+  .pr-add .ff-field { min-width: 240px; }
+  .pr-list { margin-top: 1rem; display: grid; gap: 0.7rem; }
+  .pr-country { background: #fff; border: 1px solid #ece8de; border-radius: 6px; }
+  .pr-country > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: minmax(150px, 1.2fr) auto minmax(90px, auto) 2fr; gap: 0.9rem; align-items: center; padding: 0.85rem 1rem; min-height: 52px; }
+  .pr-country > summary::-webkit-details-marker { display: none; }
+  .pr-country[open] > summary { border-bottom: 1px solid #ece8de; }
+  .pr-name { font-weight: 500; }
+  .pr-sum { font-size: 0.78rem; color: #7a7466; }
+  .pr-body { padding: 1rem; }
+  .pr-row { display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-end; }
+  .pr-charge { border: 1px solid #ece8de; border-radius: 6px; padding: 0.8rem; margin-top: 0.7rem; background: #fcfbf8; }
+  .pr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.6rem; }
+  .pr-grid .pr-wide { grid-column: span 2; }
+  .pr-check { display: flex; align-items: center; gap: 0.45rem; font-size: 0.8rem; min-height: 36px; cursor: pointer; }
+  .pr-check input { width: 18px; height: 18px; accent-color: #b8a44e; }
+  .pr-src { font-size: 0.74rem; color: #7a7466; margin-top: 0.4rem; word-break: break-all; }
+  .pr-src a { color: #8a7a32; }
+  .pr-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.9rem; align-items: center; }
+  .pr-bar { display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; padding: 1rem 0; }
+  .pr-example { font-size: 0.82rem; line-height: 1.8; }
+  .pr-example .tot { font-weight: 500; border-top: 1px solid #ddd; margin-top: 0.3rem; padding-top: 0.3rem; }
+  @media (max-width: 700px) {
+    .pr-country > summary { grid-template-columns: 1fr auto; }
+    .pr-country > summary .pr-sum { grid-column: 1 / -1; }
+    .pr-grid .pr-wide { grid-column: auto; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<p class="ff-intro">Your website prices <b>include</b> the taxes and customs duties of the delivery country; the invoice shows them as a breakdown of the price. The <b>delivery fee</b> is added on top of the price. Add any country in the world. Changes apply to new orders only; paid orders keep the amounts they were sold with.</p>
+
+<div class="pr-top">
+  <div class="pr-add">
+    <div class="ff-field"><label for="prNew">Add a country</label><input id="prNew" class="ff-input" list="prAll" placeholder="Type a country name"><datalist id="prAll"></datalist></div>
+    <button class="ff-btn ff-btn--sm" type="button" id="prAddBtn">Add</button>
+  </div>
+  <button class="ff-btn" type="button" data-save>Save all changes</button>
+</div>
+<div class="ff-error" id="prAddErr" hidden></div>
+
+<div class="pr-list" id="prList"><div class="ff-card ff-muted">Loading…</div></div>
+
+<div class="ff-card ff-mt">
+  <h3 class="ff-h3">Example <small>what the customer pays and what the invoice shows</small></h3>
+  <div class="ff-filters">
+    <div class="ff-field"><label for="exCountry">Delivery country</label><select id="exCountry" class="ff-input"></select></div>
+    <div class="ff-field" id="exRegionWrap" hidden><label for="exRegion">State</label><select id="exRegion" class="ff-input"></select></div>
+    <div class="ff-field"><label for="exAmount">Products (USD, website price)</label><input id="exAmount" class="ff-input" type="number" min="0" step="0.01" value="270"></div>
+  </div>
+  <div class="pr-example" id="exOut"></div>
+</div>
+
+<div class="pr-bar">
+  <button class="ff-btn" type="button" data-save>Save all changes</button>
+  <span class="ff-error" id="prErr" hidden></span>
+  <span class="ff-ok" id="prOk" hidden></span>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  if (window._pricingBound) return;
+  window._pricingBound = true;
+  var KINDS = { tax: 'Tax / VAT', duty: 'Customs duties', fee: 'Other fee' };
+
+  document.addEventListener('turbo:load', function () {
+    var list = document.getElementById('prList');
+    if (!list) return;
+    var err = document.getElementById('prErr'), ok = document.getElementById('prOk');
+    var state = { all: [], regions: {}, countries: [] }, names = {}, openSet = {};
+
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+    function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
+    function money(n) { return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function cents(n) { return Math.round((n + 1e-9) * 100) / 100; }
+    function field(label, input, cls) { var f = el('div', 'ff-field' + (cls ? ' ' + cls : '')); var l = el('label', null, label); f.appendChild(l); f.appendChild(input); return f; }
+    function input(type, value, onInput, attrs) {
+      var i = el('input', 'ff-input'); i.type = type; i.value = value == null ? '' : value;
+      Object.keys(attrs || {}).forEach(function (k) { i.setAttribute(k, attrs[k]); });
+      i.addEventListener('input', function () { onInput(i.value); changed(); }); return i;
+    }
+    function select(options, value, onChange) {
+      var s = el('select', 'ff-input');
+      options.forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; s.appendChild(op); });
+      s.value = value; s.addEventListener('change', function () { onChange(s.value); changed(); render(); }); return s;
+    }
+    function check(label, value, onChange) {
+      var l = el('label', 'pr-check'); var c = document.createElement('input'); c.type = 'checkbox'; c.checked = !!value;
+      c.addEventListener('change', function () { onChange(c.checked); changed(); render(); });
+      l.appendChild(c); l.appendChild(document.createTextNode(label)); return l;
+    }
+    function changed() { ok.hidden = true; refreshExample(); }
+
+    function summaryText(c) {
+      if (!c.charges.length) return 'No taxes or duties set';
+      return c.charges.map(function (ch) {
+        return ch.name + (ch.region ? ' (' + ch.region + ')' : '');
+      }).join(' · ');
+    }
+
+    function render() {
+      list.innerHTML = '';
+      if (!state.countries.length) list.appendChild(el('div', 'ff-card ff-muted', 'No countries yet: customers cannot check out. Add a country above.'));
+      state.countries.forEach(function (c, idx) {
+        var d = el('details', 'pr-country'); d.open = !!openSet[c.country];
+        d.addEventListener('toggle', function () { openSet[c.country] = d.open; });
+        var s = el('summary');
+        s.appendChild(el('span', 'pr-name', c.name));
+        s.appendChild(el('span', 'ff-chip ' + (c.enabled ? 'ff-chip--ok' : 'ff-chip--muted'), c.enabled ? 'Selling' : 'Off'));
+        s.appendChild(el('span', null, 'Delivery ' + money(c.delivery_fee)));
+        s.appendChild(el('span', 'pr-sum', summaryText(c)));
+        d.appendChild(s);
+
+        var body = el('div', 'pr-body');
+        var top = el('div', 'pr-row');
+        top.appendChild(field('Delivery fee (USD, added on top)', input('number', num(c.delivery_fee).toFixed(2), function (v) { c.delivery_fee = v; }, { min: 0, step: '0.01', inputmode: 'decimal' })));
+        top.appendChild(check('Customers can choose this country at checkout', c.enabled, function (v) { c.enabled = v; }));
+        body.appendChild(top);
+
+        c.charges.forEach(function (ch, j) {
+          var box = el('div', 'pr-charge');
+          var g = el('div', 'pr-grid');
+          g.appendChild(field('Name on the invoice', input('text', ch.name, function (v) { ch.name = v; }, { maxlength: 80, placeholder: 'e.g. VAT 5%' }), 'pr-wide'));
+          g.appendChild(field('Type', select([['tax', KINDS.tax], ['duty', KINDS.duty], ['fee', KINDS.fee]], ch.kind, function (v) { ch.kind = v; })));
+          g.appendChild(field('Amount', select([['percent', '% of the value'], ['fixed', 'Fixed amount (USD)']], ch.method, function (v) { ch.method = v; })));
+          g.appendChild(field(ch.method === 'fixed' ? 'USD' : 'Rate %', input('number', ch.value, function (v) { ch.value = v; }, { min: 0, step: '0.01', inputmode: 'decimal' })));
+          var regs = state.regions[c.country];
+          if (regs) g.appendChild(field('Applies to', select([['', 'Whole country']].concat(regs.map(function (r) { return [r.code, r.name]; })), ch.region || '', function (v) { ch.region = v; })));
+          box.appendChild(g);
+          if (ch.method !== 'fixed') {
+            var r = el('div', 'pr-row');
+            r.appendChild(check('Worked out on the product value plus the charges above it', ch.compound, function (v) { ch.compound = v; }));
+            r.appendChild(check('Also included in the delivery fee', ch.on_delivery, function (v) { ch.on_delivery = v; }));
+            box.appendChild(r);
+          }
+          var g2 = el('div', 'pr-grid');
+          g2.appendChild(field('Official source (link)', input('url', ch.source_url, function (v) { ch.source_url = v; }, { placeholder: 'https://…' }), 'pr-wide'));
+          g2.appendChild(field('Last checked', input('date', ch.checked_on || '', function (v) { ch.checked_on = v; })));
+          g2.appendChild(field('Note', input('text', ch.note, function (v) { ch.note = v; }, { maxlength: 300 }), 'pr-wide'));
+          box.appendChild(g2);
+          if (ch.source_url) {
+            var src = el('div', 'pr-src'); src.appendChild(document.createTextNode('Source: '));
+            var a = el('a', null, ch.source_url); a.href = ch.source_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            src.appendChild(a); box.appendChild(src);
+          }
+          var acts = el('div', 'pr-actions');
+          if (j > 0) { var up = el('button', 'ff-btn ff-btn--ghost ff-btn--sm', 'Move up'); up.type = 'button'; up.addEventListener('click', function () { c.charges.splice(j - 1, 0, c.charges.splice(j, 1)[0]); changed(); render(); }); acts.appendChild(up); }
+          var rm = el('button', 'ff-btn ff-btn--ghost ff-btn--sm ff-btn--danger', 'Remove charge'); rm.type = 'button';
+          rm.addEventListener('click', function () { c.charges.splice(j, 1); changed(); render(); });
+          acts.appendChild(rm); box.appendChild(acts);
+          body.appendChild(box);
+        });
+
+        var acts = el('div', 'pr-actions');
+        var add = el('button', 'ff-btn ff-btn--sm', '+ Add a tax, duty or fee'); add.type = 'button';
+        add.addEventListener('click', function () { c.charges.push({ name: '', kind: 'tax', method: 'percent', value: 0, compound: false, on_delivery: false, region: '', source_url: '', checked_on: '', note: '' }); openSet[c.country] = true; changed(); render(); });
+        acts.appendChild(add);
+        var copy = el('select', 'ff-input'); copy.style.maxWidth = '240px'; copy.setAttribute('aria-label', 'Copy charges from another country');
+        var o0 = el('option', null, 'Copy charges from…'); o0.value = ''; copy.appendChild(o0);
+        state.countries.forEach(function (o) { if (o !== c && o.charges.length) { var op = el('option', null, o.name); op.value = o.country; copy.appendChild(op); } });
+        copy.addEventListener('change', function () {
+          var from = state.countries.filter(function (o) { return o.country === copy.value; })[0];
+          if (!from) return;
+          c.charges = c.charges.concat(from.charges.filter(function (ch) { return !ch.region; }).map(function (ch) { return Object.assign({}, ch, { source_url: '', checked_on: '', note: 'Copied from ' + from.name }); }));
+          changed(); render();
+        });
+        acts.appendChild(copy);
+        var del = el('button', 'ff-btn ff-btn--ghost ff-btn--sm ff-btn--danger', 'Remove country'); del.type = 'button';
+        del.addEventListener('click', function () {
+          if (del.dataset.armed !== '1') { del.dataset.armed = '1'; del.textContent = 'Click again to remove ' + c.name; return; }
+          state.countries.splice(idx, 1); changed(); render();
+        });
+        acts.appendChild(del);
+        body.appendChild(acts);
+        d.appendChild(body);
+        list.appendChild(d);
+      });
+      fillExampleCountries();
+    }
+
+    /* Same rule as the server (_split_inclusive / _checkout_quote): the server is what charges. */
+    function split(amount, rules) {
+      var acc = 0, fixed = 0, mult = [];
+      rules.forEach(function (r) {
+        if (r.method === 'fixed') { mult.push(null); fixed += num(r.value); }
+        else { var x = (r.compound ? 1 + acc : 1) * num(r.value) / 100; mult.push(x); acc += x; }
+      });
+      var scale = 1; if (fixed > amount && fixed > 0) { scale = amount / fixed; fixed = amount; }
+      var net = (amount - fixed) / (1 + acc);
+      var parts = rules.map(function (r, i) { return mult[i] !== null ? cents(net * mult[i]) : cents(num(r.value) * scale); });
+      return { net: cents(amount - parts.reduce(function (a, b) { return a + b; }, 0)), parts: parts };
+    }
+    function quote(c, region, amount) {
+      var rules = c.charges.filter(function (r) { return !r.region || r.region === region; });
+      var p = split(amount, rules);
+      var dr = rules.filter(function (r) { return r.on_delivery && r.method !== 'fixed'; });
+      var dfee = cents(num(c.delivery_fee)), d = split(dfee, dr);
+      var sums = { tax: 0, duty: 0, fee: 0 };
+      rules.forEach(function (r, i) { sums[r.kind] += p.parts[i]; });
+      dr.forEach(function (r, i) { sums[r.kind] += d.parts[i]; });
+      return { net: p.net, tax: cents(sums.tax), duty: cents(sums.duty), fee: cents(sums.fee), dnet: d.net, delivery: dfee, total: cents(amount + dfee) };
+    }
+    function fillExampleCountries() {
+      var sel = document.getElementById('exCountry'), cur = sel.value;
+      sel.innerHTML = '';
+      state.countries.forEach(function (c) { var o = el('option', null, c.name); o.value = c.country; sel.appendChild(o); });
+      if (cur && state.countries.some(function (c) { return c.country === cur; })) sel.value = cur;
+      var regs = state.regions[sel.value], rsel = document.getElementById('exRegion'), rcur = rsel.value;
+      document.getElementById('exRegionWrap').hidden = !regs;
+      rsel.innerHTML = '';
+      (regs || []).forEach(function (r) { var o = el('option', null, r.name); o.value = r.code; rsel.appendChild(o); });
+      if (rcur) rsel.value = rcur;
+      refreshExample();
+    }
+    function refreshExample() {
+      var out = document.getElementById('exOut'), code = document.getElementById('exCountry').value;
+      var c = state.countries.filter(function (x) { return x.country === code; })[0];
+      out.innerHTML = '';
+      if (!c) { out.appendChild(el('span', 'ff-muted', 'Add a country to see an example.')); return; }
+      var amount = num(document.getElementById('exAmount').value);
+      var q = quote(c, state.regions[code] ? document.getElementById('exRegion').value : '', amount);
+      out.appendChild(el('div', null, 'Customer pays: products ' + money(amount) + ' + delivery ' + money(q.delivery) + ' = ' + money(q.total)));
+      out.appendChild(el('div', 'ff-muted', 'Invoice breakdown:'));
+      [['Product price', q.net], ['Taxes', q.tax], ['Customs duties', q.duty]].concat(q.fee > 0 ? [['Other fees', q.fee]] : []).concat([['Delivery', q.dnet]])
+        .forEach(function (row) { out.appendChild(el('div', null, row[0] + ': ' + money(row[1]))); });
+      out.appendChild(el('div', 'tot', 'Total paid: ' + money(q.total)));
+    }
+
+    function load() {
+      MH.fetch('/api/admin/pricing').then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not load.'); return d; }); })
+        .then(function (d) {
+          state.all = d.all_countries; state.regions = d.regions; state.countries = d.countries;
+          state.all.forEach(function (c) { names[c.code] = c.name; });
+          var dl = document.getElementById('prAll'); dl.innerHTML = '';
+          state.all.forEach(function (c) { var o = document.createElement('option'); o.value = c.name; dl.appendChild(o); });
+          render();
+        })
+        .catch(function (e) { list.innerHTML = ''; list.appendChild(el('div', 'ff-card ff-error', e.message)); });
+    }
+
+    document.getElementById('prAddBtn').addEventListener('click', function () {
+      var inp = document.getElementById('prNew'), e2 = document.getElementById('prAddErr');
+      var v = inp.value.trim().toLowerCase(), hit = state.all.filter(function (c) { return c.name.toLowerCase() === v || c.code.toLowerCase() === v; })[0];
+      e2.hidden = true;
+      if (!hit) { e2.textContent = 'Choose a country from the list.'; e2.hidden = false; return; }
+      if (state.countries.some(function (c) { return c.country === hit.code; })) { e2.textContent = hit.name + ' is already in the list.'; e2.hidden = false; return; }
+      state.countries.push({ country: hit.code, name: hit.name, enabled: true, delivery_fee: 25, charges: [] });
+      state.countries.sort(function (a, b) { return a.name.localeCompare(b.name); });
+      openSet[hit.code] = true; inp.value = ''; changed(); render();
+    });
+    ['exCountry', 'exRegion'].forEach(function (id) { document.getElementById(id).addEventListener('change', function () { if (id === 'exCountry') fillExampleCountries(); else refreshExample(); }); });
+    document.getElementById('exAmount').addEventListener('input', refreshExample);
+    document.querySelectorAll('[data-save]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var all = document.querySelectorAll('[data-save]');
+        all.forEach(function (b) { b.disabled = true; }); err.hidden = true; ok.hidden = true;
+        MH.fetch('/api/admin/pricing', { method: 'PUT', body: JSON.stringify({ countries: state.countries }) })
+          .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not save.'); return d; }); })
+          .then(function () { ok.textContent = 'Saved. New checkouts use these amounts now.'; ok.hidden = false; load(); })
+          .catch(function (e) { err.textContent = e.message; err.hidden = false; err.scrollIntoView({ block: 'center' }); })
+          .finally(function () { all.forEach(function (b) { b.disabled = false; }); });
+      });
+    });
+    load();
+  });
+})();
+</script>
+{% endblock %}

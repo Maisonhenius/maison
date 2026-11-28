@@ -357,28 +357,22 @@ def send_owner_issue_alert(to_emails: list, order_id: str, issue_type: str, note
 
 # --- Step 3: customer order confirmation with the itemised total ---
 
-def send_order_confirmation(to_email: str, name: str, order: dict, profile_url: str):
-    """Branded 'Order Confirmed' email: products and every charge the customer paid."""
+def send_order_confirmation(to_email: str, name: str, order: dict, lines: list, invoice_link: str):
+    """Branded 'Order Confirmed' email. Prices include taxes + duties; delivery on top.
+    `lines` = the invoice breakdown [(label, amount)]: Product price, Taxes, Customs duties, Delivery."""
     e = html.escape
     money = lambda v: f"USD {float(v or 0):,.2f}"
     rows = "".join(
         f"{e(str(i.get('name', '')))} &times; {int(i.get('quantity') or 1)} &mdash; {money(float(i.get('price') or 0) * int(i.get('quantity') or 1))}<br>"
         for i in (order.get("items") or []))
-    lines = [("Products", order.get("subtotal")), ("Shipping", order.get("shipping")),
-             ("Door-to-door delivery", order.get("door_to_door_fee"))]
-    if float(order.get("additional_fee") or 0) > 0:
-        lines.append((order.get("additional_label") or "Additional charges", order.get("additional_fee")))
-    if float(order.get("tax_amount") or 0) > 0:
-        lines.append((order.get("tax_label") or "Tax", order.get("tax_amount")))
-    if float(order.get("discount_amount") or 0) > 0:
-        lines.append(("Discount", -float(order.get("discount_amount"))))
     breakdown = "".join(f"{e(str(label))}: {money(v)}<br>" for label, v in lines)
     a = order.get("shipping_address") or {}
     where = ", ".join(x for x in (a.get("city"), a.get("country")) if x)
     body = ((f"Dear {e(name)},<br><br>" if name else "")
             + f"Thank you. Your order <strong>{e(str(order.get('id', '')))}</strong> is confirmed and is being prepared.<br><br>"
-            + rows + "<br>" + breakdown
+            + rows + f"Delivery &mdash; {money(order.get('shipping'))}<br>"
             + f"<strong>Total paid: {money(order.get('total'))}</strong><br><br>"
+            + "<span style=\"font-size:12px;opacity:0.8\">Breakdown (prices include taxes and duties):<br>" + breakdown + "</span><br>"
             + (f"Delivering to {e(where)}. " if where else "")
             + "We will email you again when it ships, with the courier and tracking number.")
     return resend.Emails.send({
@@ -388,8 +382,8 @@ def send_order_confirmation(to_email: str, name: str, order: dict, profile_url: 
         "html": _base_html(
             headline="Order Confirmed",
             body_content=body,
-            cta_text="View Your Order",
-            cta_url=profile_url,
+            cta_text="View Your Invoice",
+            cta_url=invoice_link,
             footer_note="Keep this email as your record of the order. Questions? Reply through the contact form on our website.",
         ),
     })

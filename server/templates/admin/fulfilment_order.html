@@ -147,10 +147,11 @@
           '<tr class="tot"><td>Product value of this parcel</td><td>' + usd(c.declared_value) + '</td></tr></tbody></table></div>';
       } else
       h += '<div class="ff-card"><h3 class="ff-h3">Charged to the customer <small>&#128274; set at payment · read-only</small></h3><table class="fo-money"><tbody>' +
-        '<tr><td>Products</td><td>' + usd(c.subtotal) + '</td></tr><tr><td>Shipping fee</td><td>' + usd(c.shipping) + '</td></tr>' +
-        '<tr><td>Door-to-door delivery</td><td>' + usd(c.door_to_door) + '</td></tr><tr><td>' + esc(c.additional_label || 'Additional charges') + '</td><td>' + usd(c.additional) + '</td></tr>' +
-        '<tr><td>Taxes' + (c.tax_label ? ' (' + esc(c.tax_label) + ')' : '') + '</td><td>' + usd(c.tax) + '</td></tr><tr><td>Discounts</td><td>−' + usd(c.discount) + '</td></tr>' +
-        '<tr class="tot"><td>Total paid</td><td>' + usd(c.total) + '</td></tr></tbody></table></div>';
+        '<tr><td>Products (taxes &amp; duties included)</td><td>' + usd(c.subtotal) + '</td></tr><tr><td>Delivery</td><td>' + usd(c.shipping) + '</td></tr>' +
+        '<tr class="tot"><td>Total paid</td><td>' + usd(c.total) + '</td></tr>' +
+        '<tr><td colspan="2" class="ff-muted" style="padding-top:0.9rem">Invoice breakdown</td></tr>' +
+        (c.lines || []).map(function (l) { return '<tr><td>' + esc(l.label) + '</td><td>' + usd(l.amount) + '</td></tr>'; }).join('') +
+        '</tbody></table>' + (o.invoice_url ? '<a class="ff-btn ff-btn--ghost ff-btn--sm" style="margin-top:0.8rem;display:inline-block" target="_blank" rel="noopener" href="' + esc(o.invoice_url) + '">Open invoice</a>' : '') + '</div>';
       if (own && o.costs) {
         var d = o.costs.difference;
         h += '<div class="ff-card"><h3 class="ff-h3">Delivery cost comparison <small>owners only</small></h3><div class="ff-cmp">' +

@@ -672,14 +672,31 @@ def _login_return_url(request: Request, next_path) -> str:
 
 
 async def _find_auth_user(email: str):
-    """The Supabase auth user for an email (service role), or None."""
-    try:
-        # "recovery" refuses unknown emails. (A "magiclink" lookup would CREATE an
-        # account for any email typed in, so it must never be used to look one up.)
-        link = await _to_thread(supabase.auth.admin.generate_link, {"type": "recovery", "email": email})
-        return getattr(link, "user", None)
-    except Exception:
+    """The Supabase auth user for an email (service role), or None.
+    Never uses generate_link: a "magiclink" lookup CREATES the account, and a
+    "recovery" lookup cancels any reset link the person is waiting for."""
+    email = (email or "").strip().lower()
+    if not email:
         return None
+    try:
+        rows = (await _db(supabase.table("profiles").select("id").ilike("email", email).limit(1))).data or []
+        if rows:
+            res = await _to_thread(supabase.auth.admin.get_user_by_id, rows[0]["id"])
+            if getattr(res, "user", None) and (res.user.email or "").lower() == email:
+                return res.user
+    except Exception:
+        pass
+    try:
+        for page in range(1, 11):
+            users = await _to_thread(supabase.auth.admin.list_users, page=page, per_page=1000)
+            for u in users or []:
+                if (u.email or "").lower() == email:
+                    return u
+            if not users or len(users) < 1000:
+                break
+    except Exception as e:
+        print(f"[auth] user lookup failed: {e}")
+    return None
 
 
 async def _auto_confirm(user) -> None:
@@ -831,19 +848,18 @@ async def auth_login(request: Request):
 async def forgot_password(request: Request):
     """Send password reset email"""
     body = await request.json()
-    email = body.get("email", "").strip()
+    email = str(body.get("email") or "").strip().lower()
 
     try:
+        # The email links to OUR page with a one-time token hash. Opening the page uses
+        # nothing up (email safety scanners open every link); the token is only used
+        # when the person submits the new password (/api/auth/reset-password).
         scheme = request.headers.get("x-forwarded-proto", "http")
         host = request.headers.get("host", "localhost:3000")
-        link_resp = await _to_thread(supabase.auth.admin.generate_link, {
-            "type": "recovery",
-            "email": email,
-            "options": {"redirect_to": f"{scheme}://{host}/reset-password"}
-        })
-        action_link = link_resp.properties.action_link
-
-        await _to_thread(email_service.send_password_reset, email, action_link)
+        link_resp = await _to_thread(supabase.auth.admin.generate_link, {"type": "recovery", "email": email})
+        token_hash = link_resp.properties.hashed_token
+        reset_link = f"{scheme}://{host}/reset-password?t={quote(token_hash)}"
+        await _to_thread(email_service.send_password_reset, email, reset_link)
     except Exception:
         pass  # Always return success — never reveal if email exists
 
@@ -855,9 +871,21 @@ async def reset_password(request: Request):
     body = await request.json()
     access_token = body.get("access_token", "")
     refresh_token = body.get("refresh_token", "")
+    token_hash = str(body.get("token_hash") or "")
     new_password = body.get("password", "")
 
-    if not access_token or not new_password:
+    if len(new_password) < 8:
+        return JSONResponse({"error": "Please choose a password of at least 8 characters."}, status_code=400)
+    if token_hash:
+        try:
+            res = await _to_thread(_anon_client().auth.verify_otp, {"token_hash": token_hash, "type": "recovery"})
+            uid = str(res.user.id)
+        except Exception as e:
+            print(f"[auth] reset link refused: {e}")
+            return JSONResponse({"error": "This reset link has expired or was already used. Please request a new one."}, status_code=401)
+        await _to_thread(supabase.auth.admin.update_user_by_id, uid, {"password": new_password, "email_confirm": True})
+        return JSONResponse({"success": True})
+    if not access_token:
         return JSONResponse({"error": "Missing required fields"}, status_code=400)
 
     try:

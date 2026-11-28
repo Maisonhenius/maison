@@ -611,6 +611,54 @@ async def admin_login(request: Request):
 
 # --- Customer Auth API Routes ---
 
+# ── Email verification (owner decision 2026-11-28) ─────────────────────────────
+# Accounts are confirmed and usable immediately. Separately, we ask the customer to
+# VERIFY their email (our own signed link) and keep reminding them — at sign-up and
+# on every sign-in, at most once a day — until they click it. State lives in the
+# Supabase user's metadata: email_verified_at, verify_sent_at.
+
+VERIFY_REMINDER_HOURS = 24
+
+
+def _verify_key(user_id: str, email: str) -> str:
+    import hmac, hashlib
+    secret = (os.environ.get("INVOICE_SECRET") or SUPABASE_SERVICE_ROLE_KEY or "maison").encode()
+    return hmac.new(secret, f"verify:{user_id}:{(email or '').lower()}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _verify_url(request: Request, user_id: str, email: str) -> str:
+    scheme = request.headers.get("x-forwarded-proto", "http")
+    host = request.headers.get("host", "localhost:3000")
+    return f"{scheme}://{host}/verify-email?u={quote(user_id)}&k={_verify_key(user_id, email)}"
+
+
+def _is_verified(user) -> bool:
+    return bool(((getattr(user, "user_metadata", None) or {}).get("email_verified_at")))
+
+
+async def _send_verify_reminder(request: Request, user, force: bool = False, reminder: bool = True) -> bool:
+    """Send the 'verify your email' email unless verified, or sent < 24h ago (unless force)."""
+    meta = dict(getattr(user, "user_metadata", None) or {})
+    if meta.get("email_verified_at"):
+        return False
+    last = meta.get("verify_sent_at")
+    if last and not force:
+        try:
+            if datetime.now(timezone.utc) - datetime.fromisoformat(last) < timedelta(hours=VERIFY_REMINDER_HOURS):
+                return False
+        except ValueError:
+            pass
+    try:
+        await _to_thread(email_service.send_verify_email, user.email, _verify_url(request, str(user.id), user.email),
+                         meta.get("full_name", ""), reminder)
+        meta["verify_sent_at"] = _now_iso()
+        await _to_thread(supabase.auth.admin.update_user_by_id, str(user.id), {"user_metadata": meta})
+        return True
+    except Exception as e:
+        print(f"[auth] verify email failed: {e}")
+        return False
+
+
 def _safe_next(path) -> str:
     """Only same-site paths ("/checkout"), never "//evil.com" or full URLs."""
     path = str(path or "")
@@ -623,143 +671,161 @@ def _login_return_url(request: Request, next_path) -> str:
     return f"{scheme}://{host}/login?redirect={quote(_safe_next(next_path), safe='/')}"
 
 
-_CONFIRM_RESENT: dict = {}  # email -> last resend time (1 per minute per email)
-
-
-async def _resend_confirmation(request: Request, email: str, next_path) -> str:
-    """Email a fresh confirmation link to an account that exists but was never confirmed.
-    Returns "sent", "confirmed" (already confirmed: nothing sent), "none" or "wait".
-    A magic link confirms the email AND signs the customer in when clicked."""
-    now = time.time()
-    if now - _CONFIRM_RESENT.get(email, 0) < 60:
-        return "wait"
+async def _find_auth_user(email: str):
+    """The Supabase auth user for an email (service role), or None."""
     try:
-        link = await _to_thread(supabase.auth.admin.generate_link, {
-            "type": "magiclink", "email": email,
-            "options": {"redirect_to": _login_return_url(request, next_path)}})
+        # "recovery" refuses unknown emails. (A "magiclink" lookup would CREATE an
+        # account for any email typed in, so it must never be used to look one up.)
+        link = await _to_thread(supabase.auth.admin.generate_link, {"type": "recovery", "email": email})
+        return getattr(link, "user", None)
     except Exception:
-        return "none"
-    u = getattr(link, "user", None)
-    if not u:
-        return "none"
-    if getattr(u, "email_confirmed_at", None):
-        return "confirmed"
-    _CONFIRM_RESENT[email] = now
-    name = (getattr(u, "user_metadata", None) or {}).get("full_name", "")
-    await _to_thread(email_service.send_signup_confirmation, email, link.properties.action_link, name)
-    return "sent"
+        return None
+
+
+async def _auto_confirm(user) -> None:
+    """Owner decision: every account is confirmed (unlocked) automatically."""
+    if user and not getattr(user, "email_confirmed_at", None):
+        await _to_thread(supabase.auth.admin.update_user_by_id, str(user.id), {"email_confirm": True})
+
+
+_VERIFY_RESENT: dict = {}  # user id -> last manual resend (1 per minute)
 
 
 @app.post("/api/auth/resend-confirmation")
 async def auth_resend_confirmation(request: Request):
+    """Kept for old pages: sends the verify email for an account (generic answer)."""
     body = await request.json()
     email = str(body.get("email") or "").strip().lower()
-    if email:
-        try:
-            await _resend_confirmation(request, email, body.get("redirect"))
-        except Exception as e:
-            print(f"[auth] resend confirmation failed: {e}")
-    # Same answer whatever happened: never reveal whether an account exists.
-    return JSONResponse({"success": True, "message": "If this email has an account waiting for confirmation, we have sent a new link. Please check your inbox and spam folder."})
+    if email and time.time() - _VERIFY_RESENT.get(email, 0) > 60:
+        _VERIFY_RESENT[email] = time.time()
+        u = await _find_auth_user(email)
+        if u:
+            await _auto_confirm(u)
+            await _send_verify_reminder(request, u, force=True)
+    return JSONResponse({"success": True, "message": "If this email has an account, we have sent a verification link. Please check your inbox and spam folder."})
+
+
+@app.post("/api/auth/resend-verification")
+async def auth_resend_verification(request: Request):
+    """Signed-in customer: 'Send the verification email again' (profile banner)."""
+    user = await get_authenticated_user(request)
+    if not user:
+        return JSONResponse({"error": "Not authenticated"}, status_code=401)
+    if _is_verified(user):
+        return JSONResponse({"success": True, "verified": True})
+    if time.time() - _VERIFY_RESENT.get(str(user.id), 0) < 60:
+        return JSONResponse({"success": True, "message": "We just sent it. Please check your inbox and spam folder."})
+    _VERIFY_RESENT[str(user.id)] = time.time()
+    await _send_verify_reminder(request, user, force=True)
+    return JSONResponse({"success": True, "message": "Sent. Please check your inbox and spam folder."})
+
+
+@app.get("/verify-email", response_class=HTMLResponse)
+async def verify_email_page(request: Request, u: str = "", k: str = ""):
+    import hmac
+    ok = False
+    try:
+        res = await _to_thread(supabase.auth.admin.get_user_by_id, u)
+        user = getattr(res, "user", None)
+        if user and hmac.compare_digest(k or "", _verify_key(str(user.id), user.email)):
+            meta = dict(user.user_metadata or {})
+            if not meta.get("email_verified_at"):
+                meta["email_verified_at"] = _now_iso()
+                await _to_thread(supabase.auth.admin.update_user_by_id, str(user.id),
+                                 {"user_metadata": meta, "email_confirm": True})
+            ok = True
+    except Exception as e:
+        print(f"[auth] verify link failed: {e}")
+    resp = templates.TemplateResponse(request=request, name="verify-email.html",
+                                      context={**get_context(), "ok": ok}, status_code=200 if ok else 400)
+    resp.headers["X-Robots-Tag"] = "noindex"
+    return resp
 
 
 @app.post("/api/auth/signup")
 async def auth_signup(request: Request):
-    """Customer signup with email/password"""
+    """Customer sign-up: the account is confirmed and signed in straight away;
+    a 'verify your email' email is sent (and re-sent until verified)."""
     body = await request.json()
-    email = body.get("email", "").strip()
+    email = str(body.get("email") or "").strip().lower()
     password = body.get("password", "")
-    full_name = body.get("full_name", "")
-
+    full_name = str(body.get("full_name") or "").strip()[:120]
+    if not email or "@" not in email:
+        return JSONResponse({"error": "Please enter a valid email address."}, status_code=400)
+    if len(password) < 8:
+        return JSONResponse({"error": "Please choose a password of at least 8 characters."}, status_code=400)
     try:
-        # Create user via admin API (unconfirmed — must verify email)
-        user = await _to_thread(supabase.auth.admin.create_user, {
-            "email": email,
-            "password": password,
-            "email_confirm": False,
-            "user_metadata": {"full_name": full_name}
+        created = await _to_thread(supabase.auth.admin.create_user, {
+            "email": email, "password": password, "email_confirm": True,
+            "user_metadata": {"full_name": full_name},
         })
-
-        if user.user:
-            user_id = str(user.user.id)
-
-            # Create profile (admin API guarantees user exists in auth.users)
-            await _db(supabase.table("profiles").upsert({
-                "id": user_id,
-                "full_name": full_name,
-                "email": email
-            }))
-
-            # Generate confirmation link without Supabase sending email. Clicking it
-            # confirms the email and signs the customer straight in (login page reads
-            # the token), then continues to where they were going (e.g. /checkout).
-            link_resp = await _to_thread(supabase.auth.admin.generate_link, {
-                "type": "signup",
-                "email": email,
-                "password": password,
-                "options": {"redirect_to": _login_return_url(request, body.get("redirect"))}
-            })
-            action_link = link_resp.properties.action_link
-
-            # Send branded email via Resend (blocking HTTP to Resend — run in thread)
-            await _to_thread(email_service.send_signup_confirmation, email, action_link, full_name)
-
-            return JSONResponse({
-                "success": True,
-                "needs_confirmation": True,
-                "message": "Check your email to confirm your account."
-            })
-        return JSONResponse({"error": "Signup failed"}, status_code=400)
     except Exception as e:
-        error_msg = str(e)
-        if "rate limit" in error_msg.lower():
-            return JSONResponse({"error": error_msg}, status_code=429)
-        if "already" in error_msg.lower() or "duplicate" in error_msg.lower() or "unique" in error_msg.lower():
-            # Registered before but never clicked the confirmation email: send a new
-            # one instead of leaving them stuck between "exists" and "can't sign in".
-            state = await _resend_confirmation(request, email.lower(), body.get("redirect"))
-            if state in ("sent", "wait"):
-                return JSONResponse({"success": True, "needs_confirmation": True, "resent": True,
-                                     "message": "This email is already registered but not yet confirmed. We have sent you a new confirmation link."})
-            return JSONResponse({"error": "An account with this email already exists. Please sign in, or use \"Forgot password?\" on the sign-in page.",
+        msg = str(e).lower()
+        if "already" in msg or "duplicate" in msg or "unique" in msg or "exists" in msg:
+            existing = await _find_auth_user(email)
+            await _auto_confirm(existing)  # an old, never-confirmed account is unlocked too
+            return JSONResponse({"error": "An account with this email already exists. Please sign in, or use \"Forgot password?\" if you don't remember the password.",
                                  "code": "exists"}, status_code=409)
-        if "password" in error_msg.lower():
+        if "password" in msg:
             return JSONResponse({"error": "Please choose a stronger password (at least 8 characters)."}, status_code=400)
-        print(f"[auth] signup failed: {error_msg}")
+        if "rate limit" in msg:
+            return JSONResponse({"error": "Too many attempts. Please wait a minute and try again."}, status_code=429)
+        print(f"[auth] signup failed: {e}")
         return JSONResponse({"error": "We could not create your account. Please try again, or contact us."}, status_code=400)
+    user = created.user
+    try:
+        await _db(supabase.table("profiles").upsert({"id": str(user.id), "full_name": full_name, "email": email}))
+    except Exception as e:
+        print(f"[auth] profile row failed (non-fatal): {e}")
+    await _send_verify_reminder(request, user, force=True, reminder=False)
+    try:
+        result = await _to_thread(_anon_client().auth.sign_in_with_password, {"email": email, "password": password})
+        return JSONResponse({"success": True, "access_token": result.session.access_token,
+                             "user": {"id": str(user.id), "email": email}, "email_verified": False})
+    except Exception as e:
+        print(f"[auth] sign-in after sign-up failed: {e}")
+        return JSONResponse({"success": True, "needs_signin": True,
+                             "message": "Your account is ready. Please sign in."})
+
 
 @app.post("/api/auth/login")
 async def auth_login(request: Request):
-    """Customer login with email/password"""
+    """Customer sign-in. Old never-confirmed accounts are unlocked on the spot;
+    unverified emails get a reminder (at most once a day)."""
     body = await request.json()
-    email = body.get("email", "").strip()
+    email = str(body.get("email") or "").strip().lower()
     password = body.get("password", "")
 
-    try:
-        # Use anon client for auth (service role bypasses normal auth flows)
+    async def attempt():
         # A fresh client per sign-in: a shared one would mix customers' sessions.
-        result = await _to_thread(
-            _anon_client().auth.sign_in_with_password,
-            {"email": email, "password": password},
-        )
-        if result.user:
-            access_token = result.session.access_token if result.session else ""
-            return JSONResponse({
-                "success": True,
-                "access_token": access_token,
-                "user": {"id": str(result.user.id), "email": str(result.user.email or "")}
-            })
-        return JSONResponse({"error": "Invalid credentials"}, status_code=401)
+        return await _to_thread(_anon_client().auth.sign_in_with_password, {"email": email, "password": password})
+
+    try:
+        try:
+            result = await attempt()
+        except Exception as e:
+            if "not confirmed" not in str(e).lower():
+                raise
+            await _auto_confirm(await _find_auth_user(email))
+            result = await attempt()
+        user = result.user
+        verified = _is_verified(user)
+        if not verified:
+            _in_background(_send_verify_reminder(request, user))
+        return JSONResponse({
+            "success": True,
+            "access_token": result.session.access_token if result.session else "",
+            "user": {"id": str(user.id), "email": str(user.email or "")},
+            "email_verified": verified,
+        })
     except Exception as e:
-        error_msg = str(e)
-        if "not confirmed" in error_msg.lower():
-            return JSONResponse({"error": "Please confirm your email first: open the email we sent you and click the link. Can't find it? Check your spam folder, or send a new one below.",
-                                 "code": "email_not_confirmed"}, status_code=403)
-        if "invalid" in error_msg.lower() or "credentials" in error_msg.lower():
-            return JSONResponse({"error": "The email or password is incorrect."}, status_code=401)
-        if "rate limit" in error_msg.lower():
-            return JSONResponse({"error": error_msg}, status_code=429)
-        return JSONResponse({"error": "Invalid credentials"}, status_code=401)
+        msg = str(e).lower()
+        if "banned" in msg:
+            return JSONResponse({"error": "This account is locked. Please contact us through the contact form.",
+                                 "code": "locked"}, status_code=403)
+        if "rate limit" in msg:
+            return JSONResponse({"error": "Too many attempts. Please wait a minute and try again."}, status_code=429)
+        return JSONResponse({"error": "The email or password is incorrect."}, status_code=401)
 
 @app.post("/api/auth/forgot-password")
 async def forgot_password(request: Request):
@@ -1429,6 +1495,7 @@ async def get_profile(request: Request):
             "profile": profile_data,
             "addresses": addresses.data,
             "orders": order_rows,
+            "email_verified": _is_verified(user_resp.user),
         })
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)

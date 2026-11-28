@@ -313,13 +313,21 @@
               gsap.fromTo('.auth__sub', { opacity: 0 }, { opacity: 1, duration: 0.5, delay: 0.15 });
               gsap.fromTo(loginBtn, { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.4, delay: 0.3 });
             }
-          } else if (data.success) {
-            /* Direct login (shouldn't happen but fallback) */
+          } else if (data.success && data.access_token) {
+            /* Account ready and signed in (email verification is asked separately) */
             localStorage.setItem('maison_auth', JSON.stringify({
               access_token: data.access_token,
               user: data.user
             }));
-            window.location.href = redirectTo;
+            var localCart = [];
+            try { localCart = JSON.parse(localStorage.getItem('maison_cart')) || []; } catch (e2) {}
+            var go = function () { window.location.href = redirectTo; };
+            if (localCart.length) {
+              fetch('/api/cart/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + data.access_token },
+                body: JSON.stringify({ items: localCart }) }).then(go, go);
+            } else { go(); }
+          } else if (data.success) {
+            window.location.href = '/login' + (redirectTo !== '/profile' ? '?redirect=' + encodeURIComponent(redirectTo) : '');
           } else {
             errorEl.textContent = data.error || 'Could not create account';
             errorEl.style.display = 'block';

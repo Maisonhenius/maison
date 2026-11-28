@@ -1,0 +1,22 @@
+{% extends "layout.html" %}
+{% block title %}{{ 'Email Verified' if ok else 'Link Not Valid' }} - Maison Henius{% endblock %}
+{% block nav_attrs %}style="position: fixed; background: rgba(10, 10, 8, 0.95); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);"{% endblock %}
+{% block content %}
+<style>
+  .verify { min-height: 70vh; min-height: 70dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 9rem 1.5rem 5rem; background: #faf9f6; color: #0a0a08; }
+  .verify__title { font-family: 'Cormorant Garamond', serif; font-style: italic; font-weight: 300; font-size: clamp(2.2rem, 5vw, 3.2rem); margin-bottom: 1rem; }
+  .verify__text { font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: 0.85rem; line-height: 1.8; max-width: 30rem; color: rgba(10, 10, 8, 0.65); }
+  .verify__btn { display: inline-flex; align-items: center; min-height: 48px; margin-top: 2rem; padding: 0 2.2rem; background: #e9db90; color: #0a0a08; font-family: 'Montserrat', sans-serif; font-weight: 400; font-size: 0.65rem; letter-spacing: 0.2em; text-transform: uppercase; text-decoration: none; }
+</style>
+<main class="verify">
+  {% if ok %}
+  <h1 class="verify__title">Email Verified</h1>
+  <p class="verify__text">Thank you. Your email address is confirmed, and your order updates will reach you here.</p>
+  <a class="verify__btn" href="/shop">Discover the Collection</a>
+  {% else %}
+  <h1 class="verify__title">This Link Is Not Valid</h1>
+  <p class="verify__text">The link may be incomplete. Sign in and use "Send the email again" on your account page to receive a new one.</p>
+  <a class="verify__btn" href="/profile">My Account</a>
+  {% endif %}
+</main>
+{% endblock %}

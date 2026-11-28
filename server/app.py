@@ -882,6 +882,9 @@ async def reset_password(request: Request):
             uid = str(res.user.id)
         except Exception as e:
             print(f"[auth] reset link refused: {e}")
+            if "banned" in str(e).lower():
+                return JSONResponse({"error": "This account is locked, so its password cannot be changed. Please contact us through the contact form.",
+                                     "code": "locked"}, status_code=403)
             return JSONResponse({"error": "This reset link has expired or was already used. Please request a new one."}, status_code=401)
         await _to_thread(supabase.auth.admin.update_user_by_id, uid, {"password": new_password, "email_confirm": True})
         return JSONResponse({"success": True})

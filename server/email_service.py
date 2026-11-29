@@ -143,6 +143,28 @@ def send_verify_email(to_email: str, verify_link: str, name: str = "", reminder:
     })
 
 
+def send_new_message_alert(to_email: str, sender_name: str, sender_email: str, message: str, admin_link: str):
+    """Owner alert for a new (non-spam) contact message. Reply goes straight to the sender."""
+    e = html.escape
+    excerpt = message if len(message) <= 1200 else message[:1200] + "…"
+    body = (f"<strong>{e(sender_name)}</strong> &lt;{e(sender_email)}&gt; wrote through the contact form:<br><br>"
+            + "<div style=\"border-left:2px solid #b8a44e;padding-left:14px;white-space:pre-wrap\">" + e(excerpt) + "</div><br>"
+            + "Reply to this email to answer them directly.")
+    return resend.Emails.send({
+        "from": FROM_EMAIL,
+        "to": [to_email],
+        "reply_to": sender_email,
+        "subject": f"New message from {sender_name[:60]} \u2014 Maison Henius",
+        "html": _base_html(
+            headline="New Message",
+            body_content=body,
+            cta_text="Open Messages",
+            cta_url=admin_link,
+            footer_note="Suspected spam is not sent to you: it waits in the Spam folder for 30 days.",
+        ),
+    })
+
+
 def send_password_reset(to_email: str, reset_link: str):
     """Send branded password reset email via Resend."""
     return resend.Emails.send({

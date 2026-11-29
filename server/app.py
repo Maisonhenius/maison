@@ -195,6 +195,7 @@ async def root_static_files(filename: str):
 # Canonical public address. Used for social-share previews (og:url / og:image),
 # the canonical link and the sitemap, so shares never show the railway.app host.
 SITE_URL = "https://www.maisonhenius.com"
+SUPPORT_EMAIL = "support@maisonhenius.com"
 
 
 # Search engines look for these two files at the site root, not under /static.
@@ -1482,13 +1483,85 @@ async def checkout_success(request: Request, session_id: str = ""):
 
 # --- Messages API ---
 
-@app.post("/api/messages")
-async def create_message(name: str = Form(...), email: str = Form(...), message: str = Form(...)):
-    """Save contact message to Supabase"""
-    name = name.strip()
-    email = email.strip()
-    message = message.strip()
+# ── Contact form: spam protection (owner request 2026-11-29, migration 018) ──
+# Invisible to real visitors: a hidden trap field, a "sent too fast" check, a
+# per-sender limit, blocked senders and simple content rules. Suspected spam is
+# kept in the Spam folder (30 days) so a real message can be rescued; robot
+# submissions (trap / too fast) are dropped. Senders always see "sent".
 
+COMMON_EMAIL_DOMAINS = {
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "yahoo.fr", "ymail.com", "hotmail.com",
+    "hotmail.co.uk", "hotmail.fr", "outlook.com", "outlook.fr", "live.com", "live.co.uk", "msn.com",
+    "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de",
+    "web.de", "orange.fr", "free.fr", "yandex.com", "yandex.ru", "mail.ru", "zoho.com", "qq.com", "163.com",
+}
+SPAM_PHRASES = (
+    "seo", "backlink", "link building", "guest post", "rank your website", "first page of google",
+    "web design services", "website redesign", "increase your traffic", "lead generation", "marketing services",
+    "crypto", "bitcoin", "forex", "investment opportunity", "casino", "betting", "loan", "viagra", "cialis",
+    "porn", "sex", "dating", "whatsapp me", "telegram", "unsubscribe", "click here", "limited offer",
+)
+_CONTACT_HITS: dict = {}       # ip / email -> recent timestamps
+CONTACT_LIMIT, CONTACT_WINDOW = 3, 600   # 3 messages per 10 minutes
+SPAM_KEEP_DAYS = 30
+_MSG_EXTRA_COLUMNS = ("status", "spam_reason", "sender_ip")
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    return (fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else ""))[:64]
+
+
+def _rate_limited(key: str) -> bool:
+    now = time.time()
+    hits = [t for t in _CONTACT_HITS.get(key, []) if now - t < CONTACT_WINDOW]
+    limited = len(hits) >= CONTACT_LIMIT
+    if not limited:
+        hits.append(now)
+    _CONTACT_HITS[key] = hits
+    return limited
+
+
+def _spam_reason(name: str, email: str, message: str) -> str:
+    """'' if the message looks genuine, otherwise a short reason (shown in the Spam folder)."""
+    text = f"{name}\n{message}".lower()
+    links = len(re.findall(r"https?://|www\.", text))
+    if links >= 3:
+        return f"{links} links in the message"
+    if re.search(r"https?://|www\.", name.lower()):
+        return "a link in the name"
+    if links and len(re.sub(r"https?://\S+|www\.\S+", "", message).strip()) < 15:
+        return "only a link"
+    for phrase in SPAM_PHRASES:
+        if re.search(r"\b" + re.escape(phrase) + r"\b", text):
+            return f'typical spam wording ("{phrase}")'
+    return ""
+
+
+async def _blocked_match(email: str) -> str:
+    """'' or the blocked-senders entry that matches this email (address or @domain)."""
+    email = (email or "").strip().lower()
+    domain = "@" + email.split("@")[-1] if "@" in email else ""
+    try:
+        rows = (await _db(supabase.table("blocked_senders").select("value").in_("value", [email, domain]))).data or []
+        return rows[0]["value"] if rows else ""
+    except Exception:
+        return ""
+
+
+async def _notify_new_message(name: str, email: str, message: str) -> None:
+    try:
+        await _send_with_retry(email_service.send_new_message_alert, SUPPORT_EMAIL, name, email, message,
+                               f"{SITE_URL}/admin/messages")
+    except Exception as e:
+        print(f"[messages] alert email failed: {e}")
+
+
+@app.post("/api/messages")
+async def create_message(request: Request, name: str = Form(...), email: str = Form(...), message: str = Form(...),
+                         website: str = Form(""), t: str = Form("")):
+    """Contact form. `website` is a hidden trap field and `t` the time the form was shown."""
+    name, email, message = name.strip(), email.strip(), message.strip()
     if not name or len(name) > 200:
         return JSONResponse({"error": "Name is required (max 200 characters)"}, status_code=400)
     if not email or len(email) > 320 or not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email):
@@ -1496,14 +1569,40 @@ async def create_message(name: str = Form(...), email: str = Form(...), message:
     if not message or len(message) > 5000:
         return JSONResponse({"error": "Message is required (max 5000 characters)"}, status_code=400)
 
+    ok = JSONResponse({"success": True})
+    # Robots: the hidden field is filled, or the form was sent within 3 seconds of showing.
+    if website.strip():
+        return ok
     try:
-        msg_id = "MSG-" + str(int(time.time())).upper()
-        await _db(supabase.table("messages").insert({
-            "id": msg_id, "name": name, "email": email, "message": message
-        }))
-        return JSONResponse({"success": True})
+        if t and (time.time() * 1000 - float(t)) < 3000:
+            return ok
+    except ValueError:
+        pass
+    ip = _client_ip(request)
+    if _rate_limited("ip:" + ip) or _rate_limited("email:" + email.lower()):
+        return JSONResponse({"error": "You have sent several messages in a short time. Please wait a few minutes and try again."},
+                            status_code=429)
+
+    blocked = await _blocked_match(email)
+    reason = f"blocked sender ({blocked})" if blocked else _spam_reason(name, email, message)
+    row = {"id": f"MSG-{int(time.time())}-{uuid.uuid4().hex[:6].upper()}", "name": name, "email": email,
+           "message": message, "status": "spam" if reason else "inbox", "spam_reason": reason, "sender_ip": ip}
+    try:
+        await _db(supabase.table("messages").insert(row))
     except Exception as e:
-        return JSONResponse({"error": "Failed to send message"}, status_code=500)
+        if not any(c in str(e) for c in _MSG_EXTRA_COLUMNS):
+            print(f"[messages] save failed: {e}")
+            return JSONResponse({"error": "Failed to send message"}, status_code=500)
+        if reason:          # update 018 not run yet: no Spam folder, so drop suspected spam
+            return ok
+        try:
+            await _db(supabase.table("messages").insert({k: row[k] for k in ("id", "name", "email", "message")}))
+        except Exception as e2:
+            print(f"[messages] save failed: {e2}")
+            return JSONResponse({"error": "Failed to send message"}, status_code=500)
+    if not reason:
+        _in_background(_notify_new_message(name, email, message))
+    return ok
 
 # --- Profile API ---
 
@@ -3467,15 +3566,186 @@ async def get_admin_orders(request: Request):
         orders.append(o)
     return JSONResponse({"orders": orders})
 
+MESSAGE_FOLDERS = ("inbox", "spam", "archived")
+
+
+async def _messages_with_status():
+    """All messages (newest first, max 1000) with a status, or None if 018 isn't run.
+    Spam older than SPAM_KEEP_DAYS is deleted on the way."""
+    try:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=SPAM_KEEP_DAYS)).isoformat()
+        await _db(supabase.table("messages").delete().eq("status", "spam").lt("created_at", cutoff))
+        rows = (await _db(supabase.table("messages").select("*").order("created_at", desc=True).limit(1000))).data or []
+        if rows and "status" not in rows[0]:
+            raise ValueError("status column missing")
+        return rows
+    except Exception as e:
+        if "status" in str(e) or "column" in str(e):
+            return None
+        raise
+
+
 @app.get("/api/admin/messages")
-async def get_admin_messages(request: Request):
+async def get_admin_messages(request: Request, folder: str = "inbox"):
     admin = await get_admin_user(request)
     if not admin:
         return JSONResponse({"error": "Admin access required"}, status_code=401)
-    result = await _db(
-        supabase.table("messages").select("*").order("created_at", desc=True).limit(500)
-    )
-    return JSONResponse({"messages": result.data})
+    rows = await _messages_with_status()
+    folders_ready = rows is not None
+    if rows is None:  # before update 018: everything is in the Inbox
+        rows = (await _db(supabase.table("messages").select("*").order("created_at", desc=True).limit(500))).data or []
+        for r in rows:
+            r["status"] = "inbox"
+    folder = folder if folder in MESSAGE_FOLDERS else "inbox"
+    counts = {f: sum(1 for r in rows if r.get("status") == f) for f in MESSAGE_FOLDERS}
+    counts["unread"] = sum(1 for r in rows if r.get("status") == "inbox" and not r.get("read"))
+    return JSONResponse({"messages": [r for r in rows if r.get("status") == folder][:500], "folder": folder,
+                         "counts": counts, "folders_ready": folders_ready})
+
+
+@app.get("/api/admin/messages/unread-count")
+async def admin_messages_unread(request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        rows = (await _db(supabase.table("messages").select("id").eq("status", "inbox").eq("read", False))).data or []
+    except Exception:
+        rows = (await _db(supabase.table("messages").select("id").eq("read", False))).data or []
+    return JSONResponse({"unread": len(rows)})
+
+
+@app.patch("/api/admin/messages/{msg_id}")
+async def admin_update_message(msg_id: str, request: Request):
+    """Mark read / unread, or move to inbox / spam / archived."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    patch = {}
+    if "read" in body:
+        patch["read"] = bool(body["read"])
+    if body.get("status") in MESSAGE_FOLDERS:
+        patch["status"] = body["status"]
+        if body["status"] != "spam":
+            patch["spam_reason"] = ""
+    if not patch:
+        return JSONResponse({"error": "Nothing to change"}, status_code=400)
+    res = await _db(supabase.table("messages").update(patch).eq("id", msg_id))
+    if not res.data:
+        return JSONResponse({"error": "Message not found"}, status_code=404)
+    return JSONResponse({"success": True})
+
+
+@app.post("/api/admin/messages/mark-all-read")
+async def admin_mark_all_read(request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        await _db(supabase.table("messages").update({"read": True}).eq("status", "inbox").eq("read", False))
+    except Exception:
+        await _db(supabase.table("messages").update({"read": True}).eq("read", False))
+    return JSONResponse({"success": True})
+
+
+@app.delete("/api/admin/messages/{msg_id}")
+async def admin_delete_message(msg_id: str, request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    await _db(supabase.table("messages").delete().eq("id", msg_id))
+    return JSONResponse({"success": True})
+
+
+def _block_values(email: str, whole_domain: bool) -> list:
+    email = (email or "").strip().lower()
+    out = [("email", email)] if "@" in email else []
+    domain = email.split("@")[-1] if "@" in email else ""
+    if whole_domain and domain and domain not in COMMON_EMAIL_DOMAINS:
+        out.append(("domain", "@" + domain))
+    return out
+
+
+async def _add_blocks(values: list, reason: str, who: str) -> None:
+    for kind, value in values:
+        existing = (await _db(supabase.table("blocked_senders").select("id").eq("value", value))).data
+        if not existing:
+            await _db(supabase.table("blocked_senders").insert({"value": value, "kind": kind, "reason": reason[:200],
+                                                                 "created_by": who}))
+
+
+@app.post("/api/admin/messages/{msg_id}/spam")
+async def admin_mark_spam(msg_id: str, request: Request):
+    """Confirmed spam: move to Spam and block the sender (optionally the whole domain)."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    owner = await _resolve_staff(request)
+    body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+    rows = (await _db(supabase.table("messages").select("*").eq("id", msg_id))).data
+    if not rows:
+        return JSONResponse({"error": "Message not found"}, status_code=404)
+    msg = rows[0]
+    try:
+        await _db(supabase.table("messages").update({"status": "spam", "read": True,
+                                                       "spam_reason": "marked as spam by you"}).eq("id", msg_id))
+        values = _block_values(msg.get("email"), bool(body.get("domain")))
+        await _add_blocks(values, f"marked as spam ({msg_id})", owner.email if owner else "")
+    except Exception as e:
+        print(f"[messages] mark spam failed: {e}")
+        return JSONResponse({"error": "The Spam folder is not set up yet (database update 018)."}, status_code=503)
+    return JSONResponse({"success": True, "blocked": [v for _, v in values]})
+
+
+@app.post("/api/admin/messages/{msg_id}/not-spam")
+async def admin_not_spam(msg_id: str, request: Request):
+    """Rescue a message: back to the Inbox (unread) and unblock that exact address."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    rows = (await _db(supabase.table("messages").select("email").eq("id", msg_id))).data
+    if not rows:
+        return JSONResponse({"error": "Message not found"}, status_code=404)
+    await _db(supabase.table("messages").update({"status": "inbox", "read": False, "spam_reason": ""}).eq("id", msg_id))
+    await _db(supabase.table("blocked_senders").delete().eq("value", (rows[0].get("email") or "").lower()))
+    return JSONResponse({"success": True})
+
+
+@app.get("/api/admin/blocked-senders")
+async def admin_blocked_list(request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        rows = (await _db(supabase.table("blocked_senders").select("*").order("created_at", desc=True))).data or []
+    except Exception:
+        return JSONResponse({"error": "Blocking is not set up yet (database update 018).", "blocked": []}, status_code=503)
+    return JSONResponse({"blocked": rows})
+
+
+@app.post("/api/admin/blocked-senders")
+async def admin_blocked_add(request: Request):
+    """Block an address ("name@site.com") or a domain ("@site.com" / "site.com")."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    owner = await _resolve_staff(request)
+    value = str((await request.json()).get("value") or "").strip().lower()
+    if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", value):
+        kind = "email"
+    elif re.match(r"^@?[a-z0-9.-]+\.[a-z]{2,}$", value):
+        kind, value = "domain", "@" + value.lstrip("@")
+        if value[1:] in COMMON_EMAIL_DOMAINS:
+            return JSONResponse({"error": "This is a common email provider used by real customers. Block the exact address instead."},
+                                status_code=400)
+    else:
+        return JSONResponse({"error": "Enter an email address, or a domain like @example.com."}, status_code=400)
+    try:
+        await _add_blocks([(kind, value)], "added by hand", owner.email if owner else "")
+    except Exception:
+        return JSONResponse({"error": "Blocking is not set up yet (database update 018)."}, status_code=503)
+    return JSONResponse({"success": True, "value": value})
+
+
+@app.delete("/api/admin/blocked-senders/{block_id}")
+async def admin_blocked_remove(block_id: str, request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    await _db(supabase.table("blocked_senders").delete().eq("id", block_id))
+    return JSONResponse({"success": True})
 
 @app.get("/api/admin/stats")
 async def get_admin_stats(request: Request):
@@ -3485,7 +3755,7 @@ async def get_admin_stats(request: Request):
     # Parallelize the two independent selects
     orders, messages = await asyncio.gather(
         _db(supabase.table("orders").select("total,status")),
-        _db(supabase.table("messages").select("id")),
+        _db(supabase.table("messages").select("*").eq("read", False)),
     )
     orders_list = orders.data if orders.data and isinstance(orders.data, list) else []
     messages_list = messages.data if messages.data and isinstance(messages.data, list) else []
@@ -3501,7 +3771,8 @@ async def get_admin_stats(request: Request):
         "total_orders": len(paid_orders),
         "pending_orders": len(pending_orders),
         "revenue": revenue,
-        "messages": len(messages_list),
+        # Unread messages in the Inbox (spam and archived are never counted).
+        "messages": len([m for m in messages_list if isinstance(m, dict) and m.get("status", "inbox") == "inbox"]),
     })
 
 @app.patch("/api/admin/orders/{order_id}")

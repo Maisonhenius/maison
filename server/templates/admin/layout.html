@@ -28,7 +28,10 @@
     html:not([data-staff-role="fulfilment"]) .admin__nav--warehouse,
     html[data-staff-role="fulfilment"] .admin__logo-owner,
     html:not([data-staff-role="fulfilment"]) .admin__logo-warehouse { display: none !important; }
-  </style>
+      .admin__nav-badge { display: inline-block; min-width: 1.35rem; margin-left: 0.5rem; padding: 0.05rem 0.4rem; border-radius: 999px;
+      background: #e9db90; color: #0a0a08; font-size: 0.66rem; font-weight: 600; line-height: 1.35rem; text-align: center; vertical-align: middle; }
+    .admin__nav-badge[hidden] { display: none; }
+</style>
   {% block styles %}{% endblock %}
 </head>
 <body>
@@ -100,7 +103,7 @@
         <a href="/admin/stock" class="admin__nav-item {% block nav_stock %}{% endblock %}">Stock</a>
         <a href="/admin/pricing" class="admin__nav-item admin__nav--owner {% block nav_shipping %}{% endblock %}">Countries &amp; taxes</a>
         <a href="/admin/content" class="admin__nav-item admin__nav--owner {% block nav_content %}{% endblock %}{% block nav_products %}{% endblock %}{% block nav_journal %}{% endblock %}">Content</a>
-        <a href="/admin/messages" class="admin__nav-item admin__nav--owner {% block nav_messages %}{% endblock %}">Messages</a>
+        <a href="/admin/messages" class="admin__nav-item admin__nav--owner {% block nav_messages %}{% endblock %}">Messages <span class="admin__nav-badge" data-unread-badge hidden></span></a>
         <a href="/admin/team" class="admin__nav-item admin__nav--owner {% block nav_team %}{% endblock %}">Team access</a>
         <a href="/admin/account" class="admin__nav-item admin__nav--warehouse {% block nav_account %}{% endblock %}">My account</a>
       </nav>
@@ -120,6 +123,21 @@
   </div>
 
   <script>
+    /* Unread messages badge in the menu (owners only). Pages call MHRefreshUnread() after changes. */
+    window.MHRefreshUnread = function () {
+      var badge = document.querySelector('[data-unread-badge]');
+      if (!badge || !window.MH || MH.role() === 'fulfilment') return;
+      MH.fetch('/api/admin/messages/unread-count').then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d) return;
+          badge.textContent = d.unread > 99 ? '99+' : d.unread;
+          badge.hidden = !d.unread;
+          badge.setAttribute('aria-label', d.unread + ' unread messages');
+        }).catch(function () {});
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', MHRefreshUnread); else MHRefreshUnread();
+    document.addEventListener('turbo:load', MHRefreshUnread);
+
     function toggleSidebar() {
       document.querySelector('.admin__sidebar').classList.toggle('admin__sidebar--open');
       document.querySelector('.admin__backdrop').classList.toggle('admin__backdrop--visible');

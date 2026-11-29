@@ -1,7 +1,7 @@
 {% extends "admin/layout.html" %}
-{% block title %}Admin - Edit {{ page|title }} - Maison Henius{% endblock %}
+{% block title %}Admin - Edit {{ page_name }} - Maison Henius{% endblock %}
 {% block nav_content %}admin__nav-item--active{% endblock %}
-{% block heading %}Edit — {{ page|title }} Page{% endblock %}
+{% block heading %}Edit — {{ page_name }}{% endblock %}
 
 {% block styles %}
 <style>
@@ -203,7 +203,7 @@
 <div class="editor-page">
   <div class="editor-toolbar">
     <a href="/admin/content">&larr; Back to content overview</a>
-    <a href="{% if page == 'main' %}/{% else %}/story{% endif %}" target="_blank" rel="noopener" style="color:#b8a44e;">View page ↗</a>
+    <a href="{{ {'main': '/', 'universe': '/story', 'terms': '/terms', 'privacy': '/privacy'}[page] }}" target="_blank" rel="noopener" style="color:#b8a44e;">View page ↗</a>
   </div>
 
   <form id="contentForm">
@@ -322,7 +322,7 @@
         wrap.appendChild(inp);
       } else if (b.field_type === 'longtext') {
         const ta = document.createElement('textarea');
-        ta.rows = Math.max(4, Math.min(10, (initial.match(/\n/g) || []).length + 4));
+        ta.rows = b.rows || Math.max(4, Math.min(10, (initial.match(/\n/g) || []).length + 4));
         ta.value = initial;
         ta.dataset.role = 'value-input';
         if (b.required) { ta.required = true; ta.setAttribute('aria-required', 'true'); }

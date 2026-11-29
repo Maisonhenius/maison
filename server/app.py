@@ -90,7 +90,7 @@ MAX_UPLOAD_SIZE = 50 * 1024 * 1024  # 50 MB hard ceiling — matches bucket poli
 # "arriving soon" modal instead of redirecting to Stripe, and create-session
 # refuses to start a payment. Flip to False (and redeploy) to enable real
 # checkout for the official launch. Single source of truth for the gate.
-CHECKOUT_COMING_SOON = True
+CHECKOUT_COMING_SOON = False
 
 app = FastAPI(title="Maison Henius")
 

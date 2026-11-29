@@ -390,9 +390,9 @@ Three layers near the top of `server/app.py`:
 
 ## Stripe (current state)
 
+- **PAYMENTS ARE OPEN (owner "open payments", 2026-11-29): `CHECKOUT_COMING_SOON = False`, LIVE Stripe keys.** Live account `acct_1TEWYYBwvLhdrWLI` (Maison Henius, AE; charges + payouts enabled; descriptor MAISON HENIUS; support email support@maisonhenius.com). Live webhook `we_1UhEnVBwvLhdrWLIvyC9knIr` → `https://www.maisonhenius.com/api/stripe/webhook` (`checkout.session.completed`); its secret is in Railway `STRIPE_WEBHOOK_SECRET` (set via `--set-from-stdin`, never printed). Setting it back to `True` closes checkout again.
 - **Pre-launch checkout gate**: `CHECKOUT_COMING_SOON` constant in `app.py` (single source of truth). While `True`, `/checkout`'s "Continue to Payment" opens an "Arriving Soon" modal (gated by `{% if coming_soon %}` + `var COMING_SOON`) instead of redirecting to Stripe, AND `create_checkout_session` short-circuits with `{"coming_soon": true}` so a direct API hit can't pay. Flip to `False` + redeploy to enable real checkout. (Checkout requires login → registered users are the launch notify-list.)
-- **Test mode active in production** (test keys in Railway env).
-- **Webhook not yet configured on prod** — `STRIPE_WEBHOOK_SECRET=whsec_placeholder`. System still works because `/checkout/success` is self-healing. Configuring it is recommended for instant order creation + other events.
+- `/checkout/success` stays self-healing (works even if a webhook is missed).
 - **Local testing**: `stripe listen --forward-to localhost:3000/api/stripe/webhook`. Local secret in `.env.local`.
 
 ## Deployment (Railway) — full recipe in `docs/DEPLOY.md`
@@ -405,7 +405,7 @@ Three layers near the top of `server/app.py`:
 - Social-share tags, canonical link and `/sitemap.xml` (dynamic, in `app.py`) use `SITE_URL` = `https://www.maisonhenius.com`. `/robots.txt` is served at the root.
 
 ### Still needed
-- **Stripe webhook secret** (currently `whsec_placeholder`) — create the webhook in Stripe Dashboard → `/api/stripe/webhook`, paste the signing secret into Railway env.
+- Owner to add DMARC (`_dmarc` TXT) in Cloudflare; optional Stripe custom email domain.
 
 ## Future
 

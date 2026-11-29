@@ -16,7 +16,20 @@ FROM_EMAIL = "Maison Henius <noreply@maisonhenius.com>"
 LOGO_URL = "https://www.maisonhenius.com/static/assets/images/logotype-gold-email.png"
 
 
-def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, footer_note: str) -> str:
+COLLECTION_IMAGE_URL = "https://www.maisonhenius.com/static/assets/images/email-collection.jpg"
+
+
+def _image_row(url: str, alt: str) -> str:
+    """Optional picture above the button (e.g. the collection in the gift email)."""
+    if not url:
+        return ""
+    return (f'          <tr>\n            <td align="center" style="padding-bottom:32px;">\n'
+            f'              <a href="https://www.maisonhenius.com/shop" style="text-decoration:none;border:0;">'
+            f'<img src="{url}" width="400" alt="{html.escape(alt)}" style="display:block;width:100%;max-width:400px;height:auto;margin:0 auto;border:0;outline:none;"></a>\n'
+            f'            </td>\n          </tr>\n')
+
+
+def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, footer_note: str, image_url: str = "", image_alt: str = "") -> str:
     """Shared branded email shell. All 3 templates use this."""
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -51,7 +64,7 @@ def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, fo
               <p style="margin:0;font-family:'Montserrat',Helvetica,Arial,sans-serif;font-size:14px;font-weight:300;color:rgba(250,249,246,0.7);line-height:1.7;letter-spacing:0.02em;max-width:440px;">{body_content}</p>
             </td>
           </tr>
-          <!-- CTA Button -->
+{_image_row(image_url, image_alt)}          <!-- CTA Button -->
           <tr>
             <td align="center" style="padding-bottom:40px;">
               <a href="{cta_url}" style="display:inline-block;padding:14px 40px;background:#e9db90;color:#0a0a08;font-family:'Montserrat',Helvetica,Arial,sans-serif;font-size:12px;font-weight:400;letter-spacing:0.2em;text-transform:uppercase;text-decoration:none;border:1px solid #e9db90;">{cta_text}</a>
@@ -189,6 +202,8 @@ def send_discount_code(to_email: str, name: str, code: str, offer: str, until: s
             cta_text="Discover the Collection",
             cta_url=shop_link,
             footer_note="This code is for you. If you did not expect this email, you can ignore it.",
+            image_url=COLLECTION_IMAGE_URL,
+            image_alt="The Maison Henius collection",
         ),
     })
 

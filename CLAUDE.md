@@ -274,6 +274,7 @@ Mobile-first. Tested viewports: 320×568 (iPhone SE worst case), 375×812, 768 (
 ### Server / middleware / email
 - **Don't change middleware order in `app.py`** — `CacheControlMiddleware` added BEFORE `GZipMiddleware`. Starlette runs `add_middleware()` in reverse on responses, so GZip wraps CacheControl and `Vary: Accept-Encoding` lands after the cache headers.
 - **`CacheControlMiddleware` MUST skip 4xx/5xx** — it sets `max-age=2592000` on static assets by PATH; without the status guard (`app.py:~100`, `if not 200 <= status < 300: return response`) it caches a 404 for 30 days, poisoning the client cache even after you add the asset. 2xx (incl. 206 range responses) still cached.
+- **Email header = full gold logo** (`LOGO_URL` in `email_service.py` → `assets/images/logotype-gold-email.png`, 320w PNG ~35 KB, shown at 160px; alt text styled gold italic for when images are blocked). Every email uses `_base_html`, so it appears in all of them (2026-11-29). The gift email's code is white on the black background.
 - **Resend emails**: signup confirm / password reset / admin login sent via Resend from `noreply@maisonhenius.com`. Routes use `supabase.auth.admin.generate_link()` (service role) for verification URLs, then `email_service.py` delivers branded HTML. Exception: reset-password creates its own anon client (isolated `set_session()`). Module is `email_service.py` (not `email.py`) to dodge the stdlib conflict.
 
 ### CSS / layout

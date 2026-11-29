@@ -1,5 +1,6 @@
 """Maison Henius — branded transactional emails via Resend."""
 import html
+import re
 import os
 import resend
 from dotenv import load_dotenv
@@ -10,6 +11,39 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env.local")
 resend.api_key = os.getenv("RESEND_API_KEY", "")
 
 FROM_EMAIL = "Maison Henius <noreply@maisonhenius.com>"
+REPLY_TO = "support@maisonhenius.com"     # replies reach a real inbox (spam filters distrust "no-reply only")
+
+
+def _plain_text(html_body: str) -> str:
+    """Readable text version of an HTML email (sent alongside it: HTML-only mail scores worse)."""
+    t = re.sub(r"(?is)<(head|style|script)\b.*?</\1>", "", html_body)
+    t = re.sub(r'(?is)<a\s[^>]*href="([^"]+)"[^>]*>(.*?)</a>', lambda m: f"{re.sub('<[^>]+>', '', m.group(2)).strip()}: {m.group(1)}"
+               if re.sub('<[^>]+>', '', m.group(2)).strip() else "", t)
+    t = re.sub(r"(?i)</span>\s*</span>", "\n\n", t)          # the boxed code in the gift email
+    t = re.sub(r"(?i)<br\s*/?>|</(p|div|tr|h1|h2|li)>", "\n", t)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = html.unescape(t)
+    lines = [re.sub(r"[ \t]+", " ", l).strip() for l in t.splitlines()]
+    out, blank = [], False
+    for l in lines:
+        if l:
+            out.append(l); blank = False
+        elif not blank and out:
+            out.append(""); blank = True
+    return "\n".join(out).strip() + "\n"
+
+
+def _send(payload: dict, promotional: bool = False):
+    """Every email goes through here: adds the text version, a real reply-to address and,
+    for promotional mail, an unsubscribe header."""
+    payload = dict(payload)
+    if payload.get("html") and not payload.get("text"):
+        payload["text"] = _plain_text(payload["html"])
+    payload.setdefault("reply_to", REPLY_TO)
+    if promotional:
+        payload["headers"] = {**payload.get("headers", {}),
+                              "List-Unsubscribe": f"<mailto:{REPLY_TO}?subject=unsubscribe>"}
+    return resend.Emails.send(payload)
 
 
 # Full gold logo: crest + "Maison Henius" (PNG: some email apps don't show WebP).
@@ -38,7 +72,6 @@ def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, fo
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{headline} — Maison Henius</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;1,300&family=Montserrat:wght@300;400&display=swap');
   </style>
 </head>
 <body style="margin:0;padding:0;background:#0a0a08;font-family:'Montserrat',Helvetica,Arial,sans-serif;">
@@ -129,7 +162,7 @@ def _build_admin_link_html(magic_link: str) -> str:
 
 def send_signup_confirmation(to_email: str, confirmation_link: str, name: str = ""):
     """Send branded signup confirmation email via Resend."""
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": "Confirm Your Account \u2014 Maison Henius",
@@ -146,7 +179,7 @@ def send_verify_email(to_email: str, verify_link: str, name: str = "", reminder:
                "Welcome to Maison Henius. Your account is ready to use. ")
             + "To keep your account secure and receive your order updates, please confirm this is your email address.<br><br>"
             + "It takes one click.")
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": ("Reminder: Verify Your Email" if reminder else "Verify Your Email") + " \u2014 Maison Henius",
@@ -167,7 +200,7 @@ def send_new_message_alert(to_email: str, sender_name: str, sender_email: str, m
     body = (f"<strong>{e(sender_name)}</strong> &lt;{e(sender_email)}&gt; wrote through the contact form:<br><br>"
             + "<div style=\"border-left:2px solid #b8a44e;padding-left:14px;white-space:pre-wrap\">" + e(excerpt) + "</div><br>"
             + "Reply to this email to answer them directly.")
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "reply_to": sender_email,
@@ -192,7 +225,7 @@ def send_discount_code(to_email: str, name: str, code: str, offer: str, until: s
             + "Enter this code at checkout, under <em>Have a code?</em>"
             + (f" It can be used until {e(until)}." if until else ".")
             + (" " + e(terms) if terms else ""))
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": "A Gift From Maison Henius",
@@ -205,12 +238,12 @@ def send_discount_code(to_email: str, name: str, code: str, offer: str, until: s
             image_url=COLLECTION_IMAGE_URL,
             image_alt="The Maison Henius collection",
         ),
-    })
+    }, promotional=True)
 
 
 def send_password_reset(to_email: str, reset_link: str):
     """Send branded password reset email via Resend."""
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": "Reset Your Password \u2014 Maison Henius",
@@ -220,7 +253,7 @@ def send_password_reset(to_email: str, reset_link: str):
 
 def send_admin_login_link(to_email: str, magic_link: str):
     """Send branded admin magic link email via Resend."""
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": "Your Login Link \u2014 Maison Henius",
@@ -288,7 +321,7 @@ def send_order_status_email(to_email: str, order_id: str, customer_name: str, ne
         footer_note=config["footer"],
     )
 
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": config["subject"],
@@ -319,7 +352,7 @@ def _build_staff_invite_html(link: str, name: str = "", reset: bool = False) -> 
 
 def send_staff_invite(to_email: str, link: str, name: str = "", reset: bool = False):
     """Branded invitation (or set-up again) for a fulfilment staff account."""
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": ("Set Up Your Access" if reset else "Your Invitation") + " \u2014 Maison Henius Fulfilment",
@@ -339,7 +372,7 @@ def send_stock_request_notice(to_emails: list, requester: str, product: str, kin
             f"Stock now: {current_stock} &rarr; after approval: {max(0, current_stock + change)}<br>"
             f"Note: {e(note)}<br><br>"
             "The stock on the website does not change until you approve it.")
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": list(to_emails),
         "subject": f"Stock approval needed: {product} ({change:+d}) — Maison Henius",
@@ -361,7 +394,7 @@ def send_staff_ready(to_email: str, name: str, login_url: str):
             "1. Enter your work email and the password you chose.<br>"
             "2. Enter the 6-digit code from your authenticator app.<br><br>"
             f"Sign-in address: <a href=\"{html.escape(login_url)}\" style=\"color:#e9db90;\">{html.escape(login_url)}</a>")
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": "Your Access Is Ready \u2014 Maison Henius Fulfilment",
@@ -408,7 +441,7 @@ def send_warehouse_new_order(to_email: str, data: dict, link: str):
         "Next steps: open the order, confirm receipt, prepare and pack, then enter the courier, "
         "tracking number and actual shipping cost when you dispatch. Report any problem with &ldquo;Flag an issue&rdquo;."
     )
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": f"New order to fulfil · {data['order_id']} · {n} item{'s' if n != 1 else ''} · {data.get('country') or ''}",
@@ -429,7 +462,7 @@ def send_owner_issue_alert(to_emails: list, order_id: str, issue_type: str, note
             f"Issue: <strong>{e(issue_type)}</strong><br>"
             f"Details: {e(note)}<br><br>"
             "Open the order to see the details and reply with a comment.")
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": list(to_emails),
         "subject": f"Issue on order {order_id}: {issue_type} — Maison Henius",
@@ -468,7 +501,7 @@ def send_order_confirmation(to_email: str, name: str, order: dict, lines: list, 
             + "<span style=\"font-size:12px;opacity:0.8\">Breakdown (prices include taxes and duties):<br>" + breakdown + "</span><br>"
             + (f"Delivering to {e(where)}. " if where else "")
             + "We will email you again when it ships, with the courier and tracking number.")
-    return resend.Emails.send({
+    return _send({
         "from": FROM_EMAIL,
         "to": [to_email],
         "subject": f"Order Confirmed — {order.get('id', '')} — Maison Henius",

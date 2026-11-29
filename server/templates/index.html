@@ -1159,6 +1159,10 @@
       <input type="text" name="name" class="contact__input" placeholder="Your name" required>
       <input type="email" name="email" class="contact__input" placeholder="Your email" required>
       <textarea name="message" class="contact__textarea" placeholder="Your message" required></textarea>
+      <!-- Spam trap: hidden from people, filled in only by robots -->
+      <div aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden">
+        <label>Leave this empty <input type="text" name="website" tabindex="-1" autocomplete="off"></label>
+      </div>
       <button type="submit" class="contact__btn">Send Message</button>
     </form>
   </section>
@@ -1687,6 +1691,7 @@ document.addEventListener("turbo:load", function initLandingAnimations() {
     var form = document.querySelector('.contact__form');
     if (!form || form.dataset.contactBound) return;
     form.dataset.contactBound = '1';
+    var shownAt = Date.now();  // a form sent within 3 s of showing is a robot (server check)
 
     form.addEventListener('submit', function(e) {
       e.preventDefault();
@@ -1720,14 +1725,16 @@ document.addEventListener("turbo:load", function initLandingAnimations() {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'name=' + encodeURIComponent(name) + '&email=' + encodeURIComponent(email) + '&message=' + encodeURIComponent(message)
+          + '&website=' + encodeURIComponent((form.querySelector('[name="website"]') || {}).value || '') + '&t=' + shownAt
       }).then(function(res) {
+        if (res.status === 429) return res.json().then(function(d) { throw new Error(d.error || 'wait'); });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
       }).then(function() {
         showMessage('Thank you! We\u2019ll be in touch.', false);
       }).catch(function(err) {
         console.error('[contact] submit failed:', err);
-        showMessage('Something went wrong. Please try again.', true);
+        showMessage(/several messages/.test(err.message) ? err.message : 'Something went wrong. Please try again.', true);
       });
     });
   }

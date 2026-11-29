@@ -1,333 +1,219 @@
 {% extends "admin/layout.html" %}
-{% block title %}Admin - Contact Messages - Maison Henius{% endblock %}
+{% block title %}Admin - Messages - Maison Henius{% endblock %}
 {% block nav_messages %}admin__nav-item--active{% endblock %}
-{% block heading %}Contact Messages{% endblock %}
+{% block heading %}Messages{% endblock %}
 
 {% block styles %}
+{% include "admin/_fulfilment_styles.html" %}
 <style>
-  /* Filter toggle */
-  .filter-toggle {
-    display: flex;
-    gap: 0;
-    margin-bottom: 1.5rem;
-  }
-
-  .filter-btn {
-    font-family: 'Montserrat', sans-serif;
-    font-size: 0.8rem;
-    font-weight: 400;
-    padding: 0.6rem 1.25rem;
-    border: 1px solid #ddd;
-    background: #fff;
-    color: #888;
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-
-  .filter-btn:first-child {
-    border-radius: 6px 0 0 6px;
-  }
-
-  .filter-btn:last-child {
-    border-radius: 0 6px 6px 0;
-    border-left: none;
-  }
-
-  .filter-btn--active {
-    background: #111;
-    color: #e9db90;
-    border-color: #111;
-  }
-
-  /* Message cards */
-  .message-list {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .message-card {
-    background: #fff;
-    border-radius: 8px;
-    padding: 1.5rem;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
-    cursor: pointer;
-    transition: box-shadow 0.2s;
-  }
-
-  .message-card:hover {
-    box-shadow: 0 2px 8px rgba(0,0,0,0.1);
-  }
-
-  .message-card__header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    margin-bottom: 0.5rem;
-  }
-
-  .message-card__sender {
-    font-size: 0.85rem;
-    font-weight: 500;
-    color: #1a1a1a;
-  }
-
-  .message-card__date {
-    font-size: 0.7rem;
-    font-weight: 400;
-    color: #999;
-  }
-
-  .message-card__email {
-    font-size: 0.75rem;
-    font-weight: 300;
-    color: #888;
-    margin-bottom: 0.75rem;
-  }
-
-  .message-card__preview {
-    font-size: 0.8rem;
-    font-weight: 300;
-    color: #555;
-    line-height: 1.5;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .message-card__body {
-    display: none;
-    font-size: 0.8rem;
-    font-weight: 300;
-    color: #333;
-    line-height: 1.6;
-    margin-top: 1rem;
-    padding-top: 1rem;
-    border-top: 1px solid #eee;
-  }
-
-  .message-card--expanded .message-card__body {
-    display: block;
-  }
-
-  .message-card--expanded .message-card__preview {
-    display: none;
-  }
-
-  /* Unread indicator */
-  .message-card--unread {
-    border-left: 3px solid #e9db90;
-  }
-
-  .message-card__unread-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #e9db90;
-    margin-left: 0.5rem;
-    flex-shrink: 0;
-  }
-
-  .messages-count {
-    font-size: 0.8rem;
-    font-weight: 300;
-    color: #888;
-    margin-bottom: 1rem;
-  }
-
-  @media (max-width: 600px) {
-    .message-card {
-      padding: 1.2rem;
-    }
-    .filter-btn {
-      min-height: 44px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .message-card__header {
-      flex-direction: column;
-      gap: 0.3rem;
-    }
-  }
+  .ms-tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .ms-tab { min-height: 40px; padding: 0 1rem; border: 1px solid #ddd; background: #fff; cursor: pointer; font: 400 0.8rem 'Montserrat', sans-serif; color: #555; }
+  .ms-tab[aria-selected="true"] { background: #0a0a08; color: #e9db90; border-color: #0a0a08; }
+  .ms-tab .n { opacity: 0.7; margin-left: 0.3rem; }
+  .ms-bar { display: flex; gap: 0.6rem; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 1rem; }
+  .ms-list { display: grid; gap: 0.6rem; }
+  .ms-card { background: #fff; border: 1px solid #ece8de; border-left: 3px solid transparent; border-radius: 6px; }
+  .ms-card[data-unread="1"] { border-left-color: #b8a44e; }
+  .ms-head { display: grid; grid-template-columns: 1fr auto; gap: 0.3rem 1rem; padding: 0.9rem 1rem; cursor: pointer; }
+  .ms-name { font-weight: 500; }
+  .ms-card[data-unread="1"] .ms-name::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #b8a44e; margin-right: 0.5rem; vertical-align: middle; }
+  .ms-email { color: #7a7466; font-size: 0.8rem; word-break: break-all; }
+  .ms-date { color: #9a9488; font-size: 0.75rem; white-space: nowrap; }
+  .ms-preview { grid-column: 1 / -1; color: #666; font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ms-card[data-open="1"] .ms-preview { display: none; }
+  .ms-body { display: none; padding: 0 1rem 1rem; }
+  .ms-card[data-open="1"] .ms-body { display: block; }
+  .ms-text { white-space: pre-wrap; line-height: 1.7; font-size: 0.88rem; padding: 0.9rem 1rem; background: #fcfbf8; border: 1px solid #f0ece2; border-radius: 4px; }
+  .ms-reason { font-size: 0.78rem; color: #b23b2a; margin-top: 0.6rem; }
+  .ms-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.9rem; align-items: center; }
+  .ms-check { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; color: #555; min-height: 36px; }
+  .ms-check input { width: 17px; height: 17px; accent-color: #b8a44e; }
+  .ms-empty { padding: 2rem; text-align: center; color: #888; background: #fff; border: 1px dashed #e2ddd0; border-radius: 6px; }
+  .ms-note { font-size: 0.8rem; color: #7a7466; margin: 0 0 1rem; }
+  .ms-blocked td { vertical-align: middle; }
+  .ms-tabs[hidden], #msAllRead[hidden] { display: none; }
+  .ms-actions a.ff-btn { text-decoration: none; }
+  @media (max-width: 600px) { .ms-head { grid-template-columns: 1fr; } }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="filter-toggle">
-  <button class="filter-btn filter-btn--active">All</button>
-  <button class="filter-btn">Unread</button>
+<div class="ms-tabs" role="tablist">
+  <button class="ms-tab" role="tab" data-folder="inbox" aria-selected="true">Inbox<span class="n" data-count="inbox"></span></button>
+  <button class="ms-tab" role="tab" data-folder="spam">Spam<span class="n" data-count="spam"></span></button>
+  <button class="ms-tab" role="tab" data-folder="archived">Archived<span class="n" data-count="archived"></span></button>
+  <button class="ms-tab" role="tab" data-folder="blocked">Blocked senders</button>
 </div>
+<div class="ff-error" id="msSetup" hidden>The Spam folder and blocking need the database update <b>018</b>. Until it is run, all messages stay in the Inbox.</div>
+<div class="ff-error" id="msErr" hidden></div>
 
-<div class="message-list">
-  <div class="empty-state">No messages yet</div>
-</div>
+<section id="msFolderView">
+  <div class="ms-bar">
+    <div class="ms-tabs" style="margin:0" id="msFilter">
+      <button class="ms-tab" data-show="all" aria-selected="true">All</button>
+      <button class="ms-tab" data-show="unread">Unread</button>
+    </div>
+    <button class="ff-btn ff-btn--ghost ff-btn--sm" type="button" id="msAllRead">Mark all as read</button>
+  </div>
+  <p class="ms-note" id="msFolderNote"></p>
+  <div class="ms-list" id="msList"><div class="ms-empty">Loading…</div></div>
+</section>
+
+<section id="msBlockedView" hidden>
+  <p class="ms-note">Messages from these senders go straight to Spam (kept 30 days) and are never counted or emailed to you. The sender still sees "message sent".</p>
+  <form class="ms-bar" id="msBlockForm" style="justify-content:flex-start">
+    <input class="ff-input" id="msBlockValue" placeholder="name@example.com or @example.com" style="max-width:320px" aria-label="Email address or domain to block">
+    <button class="ff-btn ff-btn--sm" type="submit">Block</button>
+  </form>
+  <div class="ff-card ff-scroll"><table class="ff-table ms-blocked"><thead><tr><th>Blocked</th><th>Why</th><th>Since</th><th></th></tr></thead><tbody id="msBlocked"></tbody></table></div>
+</section>
 {% endblock %}
 
 {% block scripts %}
 <script>
-(function() {
-  if (window._messagesInitBound) return;
-  window._messagesInitBound = true;
+(function () {
+  if (window._messagesBound) return;
+  window._messagesBound = true;
+  var COMMON = ['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.co.uk', 'yahoo.fr', 'ymail.com', 'hotmail.com', 'hotmail.co.uk', 'hotmail.fr',
+    'outlook.com', 'outlook.fr', 'live.com', 'live.co.uk', 'msn.com', 'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com',
+    'gmx.com', 'gmx.de', 'web.de', 'orange.fr', 'free.fr', 'yandex.com', 'yandex.ru', 'mail.ru', 'zoho.com', 'qq.com', '163.com'];
+  var NOTES = {
+    inbox: '', spam: 'Suspected spam and messages from blocked senders. Kept 30 days, never counted as unread. "Not spam" moves a message back to the Inbox and unblocks the sender.',
+    archived: 'Messages you have handled. They are kept and never counted as unread.'
+  };
 
-  document.addEventListener("turbo:load", function initMessages() {
-    var filterBtns = document.querySelectorAll('.filter-btn');
-    var currentFilter = 'all';
-    var allMessages = [];
+  document.addEventListener('turbo:load', function () {
+    var list = document.getElementById('msList');
+    if (!list) return;
+    var folder = 'inbox', show = 'all', messages = [], openId = null;
+    var err = document.getElementById('msErr');
 
-    if (!filterBtns.length) return;
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+    function when(iso) { var d = new Date(iso); return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) + ', ' + d.toTimeString().slice(0, 5); }
+    function fail(e) { err.textContent = (e && e.message) || 'Something went wrong. Please try again.'; err.hidden = false; }
+    function call(url, method, body) {
+      return MH.fetch(url, { method: method || 'GET', body: body ? JSON.stringify(body) : undefined })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not save. Please try again.'); return d; }); });
+    }
+    function btn(label, cls, fn) { var b = el('button', 'ff-btn ff-btn--sm ' + (cls || 'ff-btn--ghost'), label); b.type = 'button'; b.addEventListener('click', function (ev) { ev.stopPropagation(); fn(b); }); return b; }
+    function after() { load(); if (window.MHRefreshUnread) MHRefreshUnread(); }
 
-    var auth = localStorage.getItem('maison_admin_auth');
-    if (!auth) return;
-    var token = JSON.parse(auth).access_token;
-    var authHeaders = { 'Authorization': 'Bearer ' + token };
-
-    filterBtns.forEach(function(btn) {
-      btn.addEventListener('click', function() {
-        filterBtns.forEach(function(b) { b.classList.remove('filter-btn--active'); });
-        btn.classList.add('filter-btn--active');
-        currentFilter = btn.textContent.trim().toLowerCase();
-        renderMessages();
-      });
-    });
-
-    function formatDate(iso) {
-      var d = new Date(iso);
-      return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-        + ' at ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    function load() {
+      err.hidden = true;
+      if (folder === 'blocked') return loadBlocked();
+      call('/api/admin/messages?folder=' + folder).then(function (d) {
+        messages = d.messages || [];
+        document.getElementById('msSetup').hidden = d.folders_ready !== false;
+        var c = d.counts || {};
+        document.querySelector('[data-count="inbox"]').textContent = c.unread ? '(' + c.unread + ' unread)' : '';
+        document.querySelector('[data-count="spam"]').textContent = c.spam ? '(' + c.spam + ')' : '';
+        document.querySelector('[data-count="archived"]').textContent = c.archived ? '(' + c.archived + ')' : '';
+        render();
+      }).catch(function (e) { list.innerHTML = ''; list.appendChild(el('div', 'ms-empty', e.message)); });
     }
 
-    function renderMessages() {
-      var list = document.querySelector('.message-list');
-      var msgs = allMessages.slice();
+    function setRead(m, read) {
+      return call('/api/admin/messages/' + encodeURIComponent(m.id), 'PATCH', { read: read })
+        .then(function () { m.read = read; render(); load(); if (window.MHRefreshUnread) MHRefreshUnread(); });
+    }
 
-      if (currentFilter === 'unread') {
-        msgs = msgs.filter(function(m) { return !m.read; });
-      }
-
-      /* Clear list */
-      while (list.firstChild) list.removeChild(list.firstChild);
-
-      if (msgs.length === 0) {
-        var empty = document.createElement('div');
-        empty.className = 'empty-state';
-        empty.textContent = currentFilter === 'unread' ? 'No unread messages' : 'No messages yet';
-        list.appendChild(empty);
-        updateCount();
+    function render() {
+      list.innerHTML = '';
+      document.getElementById('msFolderNote').textContent = NOTES[folder] || '';
+      document.getElementById('msFilter').hidden = folder !== 'inbox';
+      document.getElementById('msAllRead').hidden = folder !== 'inbox';
+      var rows = messages.filter(function (m) { return show === 'all' || !m.read; });
+      if (!rows.length) {
+        list.appendChild(el('div', 'ms-empty', folder === 'inbox' ? (show === 'unread' ? 'No unread messages.' : 'No messages yet.') : folder === 'spam' ? 'No spam.' : 'Nothing archived.'));
         return;
       }
-
-      msgs.forEach(function(msg) {
-        var card = document.createElement('div');
-        card.className = 'message-card' + (msg.read ? '' : ' message-card--unread');
-        card.setAttribute('data-id', msg.id);
-
-        /* Header row */
-        var header = document.createElement('div');
-        header.className = 'message-card__header';
-
-        var senderWrap = document.createElement('div');
-        senderWrap.style.display = 'flex';
-        senderWrap.style.alignItems = 'center';
-
-        var sender = document.createElement('span');
-        sender.className = 'message-card__sender';
-        sender.textContent = msg.name;
-        senderWrap.appendChild(sender);
-
-        if (!msg.read) {
-          var dot = document.createElement('span');
-          dot.className = 'message-card__unread-dot';
-          senderWrap.appendChild(dot);
+      rows.forEach(function (m) {
+        var card = el('article', 'ms-card');
+        card.dataset.unread = (folder === 'inbox' && !m.read) ? '1' : '0';
+        card.dataset.open = openId === m.id ? '1' : '0';
+        var head = el('div', 'ms-head'); head.tabIndex = 0; head.setAttribute('role', 'button');
+        var who = el('div'); who.appendChild(el('div', 'ms-name', m.name)); who.appendChild(el('div', 'ms-email', m.email));
+        head.appendChild(who); head.appendChild(el('div', 'ms-date', when(m.created_at)));
+        head.appendChild(el('div', 'ms-preview', m.message));
+        function toggle() {
+          openId = openId === m.id ? null : m.id;
+          if (openId && folder === 'inbox' && !m.read) setRead(m, true).catch(fail); else render();
         }
+        head.addEventListener('click', toggle);
+        head.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+        card.appendChild(head);
 
-        var date = document.createElement('span');
-        date.className = 'message-card__date';
-        date.textContent = msg.created_at ? formatDate(msg.created_at) : '';
-
-        header.appendChild(senderWrap);
-        header.appendChild(date);
-        card.appendChild(header);
-
-        /* Email */
-        var email = document.createElement('div');
-        email.className = 'message-card__email';
-        email.textContent = msg.email;
-        card.appendChild(email);
-
-        /* Preview (first 100 chars) */
-        var preview = document.createElement('div');
-        preview.className = 'message-card__preview';
-        var msgText = msg.message || '';
-        preview.textContent = msgText.length > 100
-          ? msgText.substring(0, 100) + '...'
-          : msgText;
-        card.appendChild(preview);
-
-        /* Full body (hidden until expanded) */
-        var body = document.createElement('div');
-        body.className = 'message-card__body';
-        body.textContent = msgText;
-        card.appendChild(body);
-
-        /* Click to expand/collapse + mark read */
-        card.addEventListener('click', function() {
-          var isExpanding = !card.classList.contains('message-card--expanded');
-          card.classList.toggle('message-card--expanded');
-
-          if (isExpanding && !msg.read) {
-            fetch('/api/admin/messages/' + msg.id + '/read', { method: 'PATCH', headers: authHeaders });
-            msg.read = true;
-            card.classList.remove('message-card--unread');
-            var dotEl = card.querySelector('.message-card__unread-dot');
-            if (dotEl) dotEl.parentNode.removeChild(dotEl);
-            updateCount();
+        var body = el('div', 'ms-body');
+        body.appendChild(el('div', 'ms-text', m.message));
+        if (folder === 'spam' && m.spam_reason) body.appendChild(el('div', 'ms-reason', 'Why it is here: ' + m.spam_reason));
+        var acts = el('div', 'ms-actions');
+        var reply = el('a', 'ff-btn ff-btn--sm', 'Reply'); reply.href = 'mailto:' + encodeURIComponent(m.email) + '?subject=' + encodeURIComponent('Re: your message to Maison Henius');
+        if (folder !== 'spam') acts.appendChild(reply);
+        if (folder === 'inbox') {
+          acts.appendChild(btn(m.read ? 'Mark as unread' : 'Mark as read', '', function () { setRead(m, !m.read).catch(fail); }));
+          acts.appendChild(btn('Archive', '', function () { call('/api/admin/messages/' + encodeURIComponent(m.id), 'PATCH', { status: 'archived', read: true }).then(after).catch(fail); }));
+          var domain = (m.email.split('@')[1] || '').toLowerCase();
+          var dom = null;
+          if (domain && COMMON.indexOf(domain) < 0) {
+            var lab = el('label', 'ms-check'); dom = document.createElement('input'); dom.type = 'checkbox';
+            lab.appendChild(dom); lab.appendChild(document.createTextNode('also block everything from @' + domain));
+            lab.addEventListener('click', function (e) { e.stopPropagation(); });
           }
-        });
-
+          acts.appendChild(btn('Spam & block sender', 'ff-btn--danger', function (b) {
+            if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Click again to confirm'; return; }
+            call('/api/admin/messages/' + encodeURIComponent(m.id) + '/spam', 'POST', { domain: !!(dom && dom.checked) }).then(after).catch(fail);
+          }));
+          if (dom) acts.appendChild(dom.parentNode);
+        }
+        if (folder === 'spam') acts.appendChild(btn('Not spam', '', function () { call('/api/admin/messages/' + encodeURIComponent(m.id) + '/not-spam', 'POST', {}).then(after).catch(fail); }));
+        if (folder === 'archived') acts.appendChild(btn('Move to Inbox', '', function () { call('/api/admin/messages/' + encodeURIComponent(m.id), 'PATCH', { status: 'inbox' }).then(after).catch(fail); }));
+        acts.appendChild(btn('Delete', 'ff-btn--ghost ff-btn--danger', function (b) {
+          if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Click again to delete for good'; return; }
+          call('/api/admin/messages/' + encodeURIComponent(m.id), 'DELETE').then(after).catch(fail);
+        }));
+        body.appendChild(acts);
+        card.appendChild(body);
         list.appendChild(card);
       });
-
-      updateCount();
     }
 
-    function updateCount() {
-      var countEl = document.querySelector('.messages-count');
-      if (!countEl) {
-        countEl = document.createElement('div');
-        countEl.className = 'messages-count';
-        var filterToggle = document.querySelector('.filter-toggle');
-        filterToggle.parentNode.insertBefore(countEl, filterToggle.nextSibling);
-      }
-      var total = allMessages.length;
-      var unread = allMessages.filter(function(m) { return !m.read; }).length;
-      if (total === 0) {
-        countEl.textContent = '';
-      } else {
-        countEl.textContent = total + ' message' + (total === 1 ? '' : 's')
-          + (unread > 0 ? ' (' + unread + ' unread)' : '');
-      }
+    function loadBlocked() {
+      var tb = document.getElementById('msBlocked');
+      call('/api/admin/blocked-senders').then(function (d) {
+        tb.innerHTML = '';
+        if (!d.blocked.length) { var tr = el('tr'); var td = el('td', 'ff-muted', 'Nobody is blocked.'); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); return; }
+        d.blocked.forEach(function (b) {
+          var tr = el('tr');
+          tr.appendChild(el('td', null, b.value)); tr.appendChild(el('td', 'ff-muted', b.reason || '')); tr.appendChild(el('td', 'ff-muted', when(b.created_at)));
+          var td = el('td'); td.appendChild(btn('Unblock', '', function () { call('/api/admin/blocked-senders/' + encodeURIComponent(b.id), 'DELETE').then(loadBlocked).catch(fail); }));
+          tr.appendChild(td); tb.appendChild(tr);
+        });
+      }).catch(fail);
     }
 
-    /* Fetch messages from API */
-    fetch('/api/admin/messages', { headers: authHeaders })
-      .then(function(r) {
-        if (r.status === 401) { localStorage.removeItem('maison_admin_auth'); window.location.href = '/admin/login'; throw { redirect: true }; }
-        if (!r.ok) throw new Error('API error');
-        return r.json();
-      })
-      .then(function(data) {
-        allMessages = data.messages || [];
-        renderMessages();
-      })
-      .catch(function(err) {
-        if (err && err.redirect) return;
-        var list = document.querySelector('.message-list');
-        if (list) { while (list.firstChild) list.removeChild(list.firstChild); var e = document.createElement('div'); e.className = 'empty-state'; e.textContent = 'Failed to load messages. Please refresh.'; list.appendChild(e); }
+    document.querySelectorAll('.ms-tabs[role="tablist"] .ms-tab').forEach(function (t) {
+      t.addEventListener('click', function () {
+        document.querySelectorAll('.ms-tabs[role="tablist"] .ms-tab').forEach(function (x) { x.setAttribute('aria-selected', x === t ? 'true' : 'false'); });
+        folder = t.dataset.folder; openId = null;
+        document.getElementById('msFolderView').hidden = folder === 'blocked';
+        document.getElementById('msBlockedView').hidden = folder !== 'blocked';
+        load();
       });
-  }); /* end turbo:load */
-})(); /* end guard IIFE */
+    });
+    document.querySelectorAll('#msFilter .ms-tab').forEach(function (t) {
+      t.addEventListener('click', function () {
+        document.querySelectorAll('#msFilter .ms-tab').forEach(function (x) { x.setAttribute('aria-selected', x === t ? 'true' : 'false'); });
+        show = t.dataset.show; render();
+      });
+    });
+    document.getElementById('msAllRead').addEventListener('click', function () { call('/api/admin/messages/mark-all-read', 'POST', {}).then(after).catch(fail); });
+    document.getElementById('msBlockForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var v = document.getElementById('msBlockValue');
+      call('/api/admin/blocked-senders', 'POST', { value: v.value }).then(function () { v.value = ''; loadBlocked(); }).catch(fail);
+    });
+    load();
+  });
+})();
 </script>
 {% endblock %}

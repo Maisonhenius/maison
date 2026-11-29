@@ -962,16 +962,41 @@ _STEP3_ORDER_COLUMNS = ("door_to_door_fee", "additional_fee", "additional_label"
                         "discount_code", "discount_label", "discount_delivery")
 
 
-async def _insert_order(row: dict):
-    """Insert an order; if the step-3 columns don't exist yet, retry without them
-    (a paid order must never be lost because a database update is pending)."""
+async def _ensure_profile(user_id, email: str = "", name: str = "") -> None:
+    """Safety net: orders and addresses need the customer's profile row. Real sign-ups
+    create it, but if one is ever missing, create it now (never fails the caller)."""
+    if not user_id:
+        return
     try:
-        return await _db(supabase.table("orders").insert(row))
+        found = (await _db(supabase.table("profiles").select("id").eq("id", str(user_id)))).data
+        if not found:
+            await _db(supabase.table("profiles").insert({"id": str(user_id), "email": email or "", "full_name": name or ""}))
+            print(f"[orders] ⚠ profile was missing for {user_id}; created it")
     except Exception as e:
-        if any(c in str(e) for c in _STEP3_ORDER_COLUMNS):
-            print(f"[orders] step-3 columns missing, saving without them: {e}")
-            return await _db(supabase.table("orders").insert({k: v for k, v in row.items() if k not in _STEP3_ORDER_COLUMNS}))
-        raise
+        print(f"[orders] could not check/create profile for {user_id}: {e}")
+
+
+async def _insert_order(row: dict):
+    """Insert an order. A paid order must never be lost, so:
+    - the customer's profile is created first if it is missing (safety net);
+    - if the step-3 columns don't exist yet, it is saved without them;
+    - if the account link still fails, it is saved without the link (and logged)."""
+    row = dict(row)
+    await _ensure_profile(row.get("user_id"), row.get("customer_email", ""), row.get("customer_name", ""))
+    for _ in range(3):
+        try:
+            return await _db(supabase.table("orders").insert(row))
+        except Exception as e:
+            msg = str(e)
+            if any(c in msg for c in _STEP3_ORDER_COLUMNS) and any(c in row for c in _STEP3_ORDER_COLUMNS):
+                print(f"[orders] step-3 columns missing, saving without them: {e}")
+                row = {k: v for k, v in row.items() if k not in _STEP3_ORDER_COLUMNS}
+            elif row.get("user_id") and ("user_id" in msg or "foreign key" in msg):
+                print(f"[orders] ⚠ OWNER CHECK: order {row.get('id')} saved WITHOUT its account link ({e})")
+                row["user_id"] = None
+            else:
+                raise
+    return await _db(supabase.table("orders").insert(row))
 
 
 async def _decrement_stock_for_items(items: list, source: str, order_id: Optional[str] = None) -> None:
@@ -1341,6 +1366,9 @@ async def create_checkout_session(request: Request):
                    "used_up": "This code has already been used."}.get(str(held), "This code could not be applied. Please try again.")
             return JSONResponse({"error": msg, "code_error": True}, status_code=400)
         redemption_id = str(held)[3:]
+
+    # Safety net: the profile must exist before the address / pending order are saved.
+    await _ensure_profile(str(user.id), str(user.email or customer.get("email") or ""), customer.get("full_name", ""))
 
     # Auto-save first checkout address to user's profile if they have none.
     # This way the next time they checkout, the address autofills from their saved

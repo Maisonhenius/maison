@@ -35,7 +35,7 @@ The Site and the Maison Henius brand are operated by **Marisal Goods wholesalers
 - Prices are shown in US dollars (USD).
 - **Product prices include the taxes and customs duties of the delivery country** you choose at checkout. The invoice shows them separately: product price, taxes, customs duties and delivery.
 - **Delivery is charged separately**, at the fee shown for your country before you pay.
-- If an authority in your country asks for an import tax or duty on delivery that was not included in your order, please do not pay it and contact us first. We will settle it or advise you, provided the delivery details you gave were correct.
+- Customs duties and import taxes are set by the authorities of your country, not by us. The amounts included in your price follow the rates published when you place your order. If an authority later applies a higher rate or an additional charge on delivery, this is outside our control: the difference is payable by you, we are not responsible for it, and it cannot be claimed back from us. We will always gladly help you understand any charge; simply write to [support@maisonhenius.com](mailto:support@maisonhenius.com).
 - If your card is in another currency, your bank converts the amount and may charge its own fee. That fee is not set by us.
 - If a price is shown in obvious error (for example far below its usual price), we are not bound by it. We will offer you the correct price or cancel the order with a full refund.
 
@@ -48,7 +48,7 @@ The Site and the Maison Henius brand are operated by **Marisal Goods wholesalers
 ## 6. Delivery
 
 - We deliver by courier to the address you enter at checkout. Please check it carefully: we cannot redirect a parcel once dispatched. We cannot deliver to PO boxes or hold-mail addresses.
-- When your order is dispatched, we email you the courier and the tracking number. Delivery times are estimates and may be affected by customs or the courier.
+- When your order is dispatched, we email you the courier and the tracking number. Delivery times are estimates and may be affected by customs or the courier. For any other question about your delivery, you may contact [support@maisonhenius.com](mailto:support@maisonhenius.com) and we will do our best to answer you as soon as possible.
 - **Risk** in the products passes to you on delivery. **Ownership** passes to you when we have received full payment.
 - If a delivery fails because the address was wrong or incomplete, or the parcel was refused or not collected, we will refund the product price once it is returned to us, less the original delivery fee and the cost of the return.
 - If a parcel is lost in transit, contact us within 30 days of dispatch. We will investigate with the courier and send a replacement or a full refund.
@@ -62,14 +62,13 @@ Our fragrances are delicate and are sealed for your protection. For reasons of h
 - You may cancel your order and return **unopened products, with their seal and packaging intact**, within **14 days** of the day you receive them. No reason is needed.
 - To do so, email [support@maisonhenius.com](mailto:support@maisonhenius.com) with your order number within those 14 days. We will send you the return address and instructions.
 - Send the products back within 14 days of telling us. **Return shipping is at your cost**, and the products remain your responsibility until they reach us, so please use a tracked service.
-- Once we have received and checked the products, we refund the **product price and the original delivery fee** to your original payment card within 14 days.
-- If a returned product has been opened, used or damaged, we may refuse the refund or reduce it by the loss in value.
+- Once we have received and checked the products, we refund the **product price** to your original payment card within 14 days. The original delivery fee is not refunded.
+- If a returned product has been opened, used or damaged, we may refuse the refund.
 
 ## 8. Damaged, Faulty or Wrong Items
 
 - Please check your order on arrival. If a product is damaged, faulty, leaking or not what you ordered, email us **within 48 hours of delivery** with your order number and photographs of the product and packaging.
 - We will arrange the return **at our cost** and, as you prefer, send a replacement or refund you in full, including delivery.
-- This does not affect your legal rights as a consumer where you live.
 
 ## 9. Product Information and Safety
 
@@ -86,11 +85,11 @@ Our fragrances are delicate and are sealed for your protection. For reasons of h
 
 ## 11. Events Outside Our Control
 
-We are not responsible for delays or failures caused by events beyond our reasonable control, such as natural disasters, strikes, transport or customs disruption, or failures of networks or suppliers. We will tell you and do what we reasonably can to limit the effect. If the delay is long, you may cancel for a full refund.
+We are not responsible for delays or failures caused by events beyond our reasonable control, such as natural disasters, strikes, transport or customs disruption, or failures of networks or suppliers. We will tell you and do what we reasonably can to limit the effect.
 
 ## 12. Intellectual Property
 
-The Maison Henius name, crest, logo, product names, photographs, films and texts on the Site belong to us or our licensors. They may not be copied or used without our written permission.
+All intellectual property rights are reserved to Maison Henius and its operating company. This includes, as examples but not limited to, the Maison Henius name, crest, logo, product names, bottle and packaging designs, photographs, films and texts on the Site, which belong to us or our licensors. They may not be copied, reproduced or used without our written permission.
 
 ## 13. Privacy
 
@@ -102,9 +101,7 @@ We may update these Terms from time to time. The version published on the Site w
 
 ## 15. Law and Disputes
 
-- These Terms are governed by the laws of the United Arab Emirates as applied in the Emirate of Dubai. The courts of Dubai have jurisdiction.
-- If you live in the European Union or the United Kingdom, you keep the protection of the mandatory consumer laws of your country, and you may also bring a claim in your local courts.
-- Before starting any formal claim, please contact us: most questions are resolved quickly by email.
+These Terms are governed by the laws of the United Arab Emirates as applied in the Emirate of Dubai. The courts of Dubai have jurisdiction.
 
 ## 16. General
 

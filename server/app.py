@@ -21,6 +21,7 @@ import mimetypes
 import traceback
 from stripe import StripeClient, Webhook, SignatureVerificationError
 import email_service
+import legal_content
 from countries import COUNTRIES, REGIONS
 
 # --- Async DB helpers ---
@@ -507,13 +508,27 @@ async def story(request: Request):
         },
     )
 
+async def _legal_page(request: Request, page: str, description: str):
+    """Terms / Privacy: the text is edited in Admin > Content (page_content rows),
+    falling back to the defaults in legal_content.py."""
+    content = _make_content_helper(await load_page_content(page))
+    defaults = {e["field"]: e["default"] for e in PAGE_CONTENT_SCHEMA[page]}
+    return templates.TemplateResponse(request=request, name="legal_page.html", context={
+        **get_context(), "page": page, "description": description,
+        "title": content("page", "title", defaults["title"]),
+        "updated": content("page", "updated", defaults["updated"]),
+        "body": journal_lib.render_body(content("page", "body", defaults["body"])),
+    })
+
 @app.get("/terms", response_class=HTMLResponse)
 async def terms(request: Request):
-    return templates.TemplateResponse(request=request, name="terms.html", context=get_context())
+    return await _legal_page(request, "terms",
+                             "Terms and Conditions of Sale for Maison Henius: orders, prices, payment, delivery, returns and your rights.")
 
 @app.get("/privacy", response_class=HTMLResponse)
 async def privacy(request: Request):
-    return templates.TemplateResponse(request=request, name="privacy.html", context=get_context())
+    return await _legal_page(request, "privacy",
+                             "How Maison Henius collects, uses and protects your personal information, and your rights.")
 
 @app.get("/cart", response_class=HTMLResponse)
 async def cart(request: Request):
@@ -597,12 +612,14 @@ async def admin_content_page(request: Request):
 
 @app.get("/admin/content/{page}", response_class=HTMLResponse)
 async def admin_content_edit(request: Request, page: str):
-    if page not in ("main", "universe"):
+    if page not in ALLOWED_CONTENT_PAGES:
         return HTMLResponse("Unknown content page", status_code=404)
     return templates.TemplateResponse(
         request=request,
         name="admin/content_edit.html",
-        context={**get_context(), "page": page},
+        context={**get_context(), "page": page,
+                 "page_name": {"main": "Main Page", "universe": "Universe Page", "terms": "Terms & Conditions",
+                               "privacy": "Privacy Policy"}[page]},
     )
 
 @app.get("/admin/login", response_class=HTMLResponse)
@@ -3853,7 +3870,7 @@ async def admin_upload(
 #   2. Reference it in the corresponding template with content('section', 'field', 'fallback').
 # The admin will pick it up automatically on next page load.
 
-ALLOWED_CONTENT_PAGES = {"main", "universe"}
+ALLOWED_CONTENT_PAGES = {"main", "universe", "terms", "privacy"}
 
 PAGE_CONTENT_SCHEMA = {
     "main": [
@@ -4098,6 +4115,33 @@ PAGE_CONTENT_SCHEMA = {
          "label": "Bottom CTA — button text", "group": "Bottom CTA",
          "default": "Explore Fragrances"},
     ],
+    # Legal pages (owner request 2026-11-29): the whole document is one editable text.
+    "terms": [
+        {"section": "page", "field": "title", "type": "text", "required": True,
+         "label": "Page title", "group": "Terms & Conditions",
+         "default": "Terms & Conditions"},
+        {"section": "page", "field": "updated", "type": "text", "required": True,
+         "label": "Date line under the title (change it whenever you edit the terms)", "group": "Terms & Conditions",
+         "default": legal_content.TERMS_UPDATED},
+        {"section": "page", "field": "body", "type": "longtext", "required": True, "rows": 40,
+         "label": ("The full Terms. Formatting: start a line with \"## \" for a heading, \"### \" for a smaller heading, "
+                   "\"- \" for a bullet, \"1. \" for a numbered item; **bold**; [link text](https://...). "
+                   "Leave a blank line between paragraphs."),
+         "group": "Terms & Conditions", "default": legal_content.TERMS_BODY},
+    ],
+    "privacy": [
+        {"section": "page", "field": "title", "type": "text", "required": True,
+         "label": "Page title", "group": "Privacy Policy",
+         "default": "Privacy Policy"},
+        {"section": "page", "field": "updated", "type": "text", "required": True,
+         "label": "Date line under the title (change it whenever you edit the policy)", "group": "Privacy Policy",
+         "default": legal_content.PRIVACY_UPDATED},
+        {"section": "page", "field": "body", "type": "longtext", "required": True, "rows": 40,
+         "label": ("The full Privacy Policy. Formatting: start a line with \"## \" for a heading, \"### \" for a smaller heading, "
+                   "\"- \" for a bullet, \"1. \" for a numbered item; **bold**; [link text](https://...). "
+                   "Leave a blank line between paragraphs."),
+         "group": "Privacy Policy", "default": legal_content.PRIVACY_BODY},
+    ],
 }
 
 
@@ -4205,6 +4249,7 @@ async def admin_get_content(request: Request, page: str):
             "default": entry.get("default", ""),
             "required": bool(entry.get("required", False)),
             "help": entry.get("help", ""),
+            "rows": entry.get("rows"),
             "is_customized": bool(s.get("value")),
         })
     return JSONResponse({"page": page, "blocks": blocks})

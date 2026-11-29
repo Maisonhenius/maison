@@ -12,6 +12,10 @@ resend.api_key = os.getenv("RESEND_API_KEY", "")
 FROM_EMAIL = "Maison Henius <noreply@maisonhenius.com>"
 
 
+# Full gold logo: crest + "Maison Henius" (PNG: some email apps don't show WebP).
+LOGO_URL = "https://www.maisonhenius.com/static/assets/images/logotype-gold-email.png"
+
+
 def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, footer_note: str) -> str:
     """Shared branded email shell. All 3 templates use this."""
     return f"""<!DOCTYPE html>
@@ -32,7 +36,7 @@ def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, fo
           <!-- Logo -->
           <tr>
             <td align="center" style="padding-bottom:32px;">
-              <span style="font-family:'Cormorant Garamond',Georgia,serif;font-size:28px;font-weight:300;font-style:italic;color:#e9db90;letter-spacing:0.05em;">Maison Henius</span>
+              <img src="{LOGO_URL}" width="160" height="223" alt="Maison Henius" style="display:block;width:160px;height:auto;margin:0 auto;border:0;outline:none;text-decoration:none;font-family:'Cormorant Garamond',Georgia,serif;font-size:28px;font-style:italic;color:#e9db90;">
             </td>
           </tr>
           <!-- Headline -->

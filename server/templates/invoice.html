@@ -30,8 +30,11 @@
     .num { text-align: right; white-space: nowrap; }
     .item { font-family: 'Cormorant Garamond', serif; font-size: 18px; font-weight: 400; }
     .sub { font-size: 11px; color: var(--muted); }
-    .totals { margin: 26px 0 0 auto; max-width: 340px; }
+    .totals { margin: 26px 0 0 auto; max-width: 380px; }
+    .totals div > span:first-child { padding-right: 16px; }
     .totals div { display: flex; justify-content: space-between; padding: 7px 0; }
+    .totals .of-which { display: block; margin-top: 18px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.65; }
+    .totals .sub { font-size: 12px; opacity: 0.8; padding: 4px 0; }
     .totals .grand { border-top: 1px solid var(--ink); margin-top: 8px; padding-top: 12px; font-weight: 500; font-size: 15px; }
     .note { margin-top: 26px; font-size: 11px; color: var(--muted); }
     .foot { padding: 18px 44px 26px; border-top: 1px solid var(--line); font-size: 10px; letter-spacing: 0.06em; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -96,10 +99,22 @@
       </table>
 
       <div class="totals">
+        {% set drows = discount_rows(order) %}
+        {% if drows %}
+        {% for label, amount in drows %}
+        <div><span>{{ label }}</span><span>{% if amount < 0 %}&minus;${{ "%.2f"|format(-amount) }}{% else %}${{ "%.2f"|format(amount) }}{% endif %}</span></div>
+        {% endfor %}
+        <div class="grand"><span>Total paid (USD)</span><span>${{ "%.2f"|format((order.total or 0)|float) }}</span></div>
+        <div class="of-which">The amount paid is made up of:</div>
+        {% for label, amount in lines %}
+        <div class="sub"><span>{{ label }}</span><span>${{ "%.2f"|format(amount) }}</span></div>
+        {% endfor %}
+        {% else %}
         {% for label, amount in lines %}
         <div><span>{{ label }}</span><span>${{ "%.2f"|format(amount) }}</span></div>
         {% endfor %}
         <div class="grand"><span>Total paid (USD)</span><span>${{ "%.2f"|format((order.total or 0)|float) }}</span></div>
+        {% endif %}
       </div>
 
       <p class="note">Item prices include taxes and customs duties; the breakdown above shows each part. Paid by card through Stripe.</p>

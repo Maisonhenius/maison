@@ -272,6 +272,20 @@
   .order-summary__note { display: block; font-size: 0.7em; opacity: 0.6; letter-spacing: 0.02em; }
   .order-summary__notice { margin: 0.6rem 0; padding: 0.7rem 0.8rem; font-size: 0.78rem; line-height: 1.5; color: #b23b2a; background: rgba(212, 97, 75, 0.08); border-left: 2px solid #d4614b; }
   .checkout-form__textarea { resize: vertical; min-height: 3.2rem; font-family: inherit; }
+  /* -- Discount code -- */
+  .order-summary__code { margin: 0 0 1.1rem; }
+  .order-summary__code-toggle { background: none; border: 0; padding: 0.5rem 0; min-height: 44px; cursor: pointer; font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: 0.72rem; letter-spacing: 0.08em; color: #8a7a32; text-decoration: underline; text-underline-offset: 3px; }
+  .order-summary__code-box { display: flex; gap: 0.5rem; align-items: stretch; }
+  .order-summary__code-box[hidden], .order-summary__code-msg[hidden] { display: none; }
+  .order-summary__code-input { flex: 1 1 auto; width: 0; min-width: 0; min-height: 44px; padding: 0 0.2rem; border: 0; border-bottom: 1px solid rgba(10, 10, 8, 0.25); background: transparent; font-family: 'Montserrat', sans-serif; font-weight: 400; font-size: 0.8rem; letter-spacing: 0.12em; text-transform: uppercase; color: #0a0a08; border-radius: 0; }
+  .order-summary__code-input:focus { outline: none; border-bottom-color: #b8a44e; }
+  .order-summary__code-apply { min-height: 44px; padding: 0 1.1rem; border: 1px solid #0a0a08; background: transparent; cursor: pointer; font-family: 'Montserrat', sans-serif; font-weight: 400; font-size: 0.68rem; letter-spacing: 0.15em; text-transform: uppercase; color: #0a0a08; transition: background 0.3s, color 0.3s; }
+  .order-summary__code-apply:hover { background: #0a0a08; color: #faf9f6; }
+  .order-summary__code-msg { margin: 0.5rem 0 0; font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: 0.72rem; line-height: 1.6; color: #b23b2a; }
+  .order-summary__code-msg--ok { color: #5d6b3c; }
+  .order-summary__code-remove { background: none; border: 0; padding: 0 0.2rem; cursor: pointer; font: inherit; color: #8a7a32; text-decoration: underline; min-height: 32px; }
+  .order-summary__value--off { color: #5d6b3c; }
+  .order-summary__value { white-space: nowrap; padding-left: 0.6rem; }
   .order-summary__row--total {
     margin-top: 1rem;
     padding-top: 0.8rem;
@@ -576,9 +590,17 @@
                 <span class="order-summary__label">Products</span>
                 <span class="order-summary__value" id="summarySubtotal">$0</span>
               </div>
+              <div class="order-summary__row" id="discountRow" hidden>
+                <span class="order-summary__label" id="discountLabel">Discount</span>
+                <span class="order-summary__value order-summary__value--off" id="summaryDiscount"></span>
+              </div>
               <div class="order-summary__row">
                 <span class="order-summary__label">Delivery</span>
                 <span class="order-summary__value" id="summaryDelivery">…</span>
+              </div>
+              <div class="order-summary__row" id="deliveryDiscountRow" hidden>
+                <span class="order-summary__label">Delivery discount</span>
+                <span class="order-summary__value order-summary__value--off" id="summaryDeliveryDiscount"></span>
               </div>
               <p class="order-summary__included" id="summaryIncluded">Prices include taxes and duties.</p>
               <p class="order-summary__notice" id="summaryNotice" hidden></p>
@@ -586,6 +608,14 @@
                 <span class="order-summary__label">Total</span>
                 <span class="order-summary__value" id="summaryTotal">$0</span>
               </div>
+            </div>
+            <div class="order-summary__code">
+              <button type="button" class="order-summary__code-toggle" id="codeToggle" aria-expanded="false" aria-controls="codeBox">Have a code?</button>
+              <div class="order-summary__code-box" id="codeBox" hidden>
+                <input class="order-summary__code-input" id="codeInput" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="Your code" aria-label="Discount code">
+                <button type="button" class="order-summary__code-apply" id="codeApply">Apply</button>
+              </div>
+              <p class="order-summary__code-msg" id="codeMsg" role="status" aria-live="polite" hidden></p>
             </div>
             <button type="submit" class="checkout-form__submit">Continue to Payment</button>
           </div>
@@ -698,8 +728,10 @@
         quoteOk = false; notice.hidden = false; notice.textContent = 'Choose the delivery country to see the delivery fee and the total.';
         deliveryEl.textContent = '–'; totalEl.textContent = '–'; if (btn) btn.disabled = true; return;
       }
-      fetch('/api/checkout/quote', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ country: sel.value, region: stateValue(), items: cart.map(function (i) { return { id: i.id, quantity: i.quantity }; }) }) })
+      var qHeaders = { 'Content-Type': 'application/json' };
+      if (appliedCode) { try { qHeaders.Authorization = 'Bearer ' + JSON.parse(localStorage.getItem('maison_auth')).access_token; } catch (e) {} }
+      fetch('/api/checkout/quote', { method: 'POST', headers: qHeaders,
+        body: JSON.stringify({ country: sel.value, region: stateValue(), code: appliedCode, items: cart.map(function (i) { return { id: i.id, quantity: i.quantity }; }) }) })
         .then(function (r) { return r.json(); })
         .then(function (q) {
           if (seq !== quoteSeq) return;  // a newer choice is on its way
@@ -715,6 +747,7 @@
           subtotalEl.textContent = money(q.subtotal);
           deliveryEl.textContent = money(q.delivery);
           totalEl.textContent = money(q.total);
+          showDiscount(q);
           var parts = [];
           if (q.taxes > 0) parts.push('taxes ' + money(q.taxes));
           if (q.duties > 0) parts.push('customs duties ' + money(q.duties));
@@ -723,6 +756,48 @@
         })
         .catch(function () { if (seq === quoteSeq) { notice.hidden = false; notice.textContent = 'Could not work out the delivery fee. Please check your connection and try again.'; } });
     }
+
+    /* -- Discount code: checked by the server for the signed-in customer -- */
+    var appliedCode = '';
+    function codeMessage(text, ok) {
+      var m = document.getElementById('codeMsg');
+      m.hidden = !text; m.textContent = ''; m.className = 'order-summary__code-msg' + (ok ? ' order-summary__code-msg--ok' : '');
+      if (!text) return;
+      m.appendChild(document.createTextNode(text));
+      if (ok) {
+        var rm = el('button', 'order-summary__code-remove', 'Remove'); rm.type = 'button';
+        rm.addEventListener('click', function () { appliedCode = ''; document.getElementById('codeInput').value = ''; codeMessage(''); updateQuote(); });
+        m.appendChild(document.createTextNode(' · ')); m.appendChild(rm);
+      }
+    }
+    function showDiscount(q) {
+      var d = q.discount, row = document.getElementById('discountRow'), drow = document.getElementById('deliveryDiscountRow');
+      row.hidden = !(d && d.product > 0); drow.hidden = !(d && d.delivery > 0);
+      if (d) {
+        document.getElementById('discountLabel').textContent = 'Discount (' + d.code + ')';
+        document.getElementById('summaryDiscount').textContent = '\u2212' + money(d.product);
+        document.getElementById('summaryDeliveryDiscount').textContent = '\u2212' + money(d.delivery);
+        codeMessage('Code ' + d.code + ' applied: you save ' + money(d.total) + '.', true);
+      } else if (q.code_error) {
+        appliedCode = '';
+        codeMessage(q.code_error, false);
+      }
+    }
+    function applyCode() {
+      var v = (document.getElementById('codeInput').value || '').replace(/\s+/g, '').toUpperCase();
+      if (!v) { codeMessage('Please enter your code.', false); return; }
+      var sel = formEl.querySelector('[name="country"]');
+      appliedCode = v;
+      if (!sel || !sel.value) { codeMessage('Choose the delivery country first, then apply your code.', false); appliedCode = v; return; }
+      updateQuote();
+    }
+    document.getElementById('codeToggle').addEventListener('click', function () {
+      var box = document.getElementById('codeBox'); box.hidden = !box.hidden;
+      this.setAttribute('aria-expanded', String(!box.hidden));
+      if (!box.hidden) document.getElementById('codeInput').focus();
+    });
+    document.getElementById('codeApply').addEventListener('click', applyCode);
+    document.getElementById('codeInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); applyCode(); } });
 
     function renderCheckout() {
       var cart = MaisonCart.getCart();
@@ -918,7 +993,8 @@
             country: formEl.querySelector('[name="country"]').value,
           },
           instructions: (formEl.querySelector('[name="instructions"]') || {}).value || ''
-        }
+        },
+        code: appliedCode
       };
 
       fetch('/api/checkout/create-session', {
@@ -931,6 +1007,9 @@
       })
       .then(function(r) {
         return r.json().then(function(data) {
+          if (!r.ok && data.code_error) {
+            var e2 = new Error(data.error); e2.codeError = true; throw e2;
+          }
           if (!r.ok) {
             throw new Error(data.error || ('HTTP ' + r.status + ' ' + r.statusText));
           }
@@ -950,6 +1029,11 @@
         submitBtn.textContent = originalText;
         submitBtn.style.opacity = '';
         submitBtn.style.cursor = '';
+        if (err && err.codeError) {
+          appliedCode = ''; codeMessage(err.message, false); document.getElementById('codeBox').hidden = false; updateQuote();
+          document.getElementById('codeMsg').scrollIntoView({ block: 'center', behavior: 'smooth' });
+          return;
+        }
         var msg = (err && err.message) ? err.message : 'Unknown error';
         alert('Checkout failed: ' + msg + '\n\nPlease try again or contact support.');
       });

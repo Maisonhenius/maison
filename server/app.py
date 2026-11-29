@@ -958,7 +958,8 @@ async def admin_auth_callback(request: Request):
 
 _STEP3_ORDER_COLUMNS = ("door_to_door_fee", "additional_fee", "additional_label", "tax_amount",
                         "tax_label", "discount_amount", "shipping_zone", "product_net", "duty_amount",
-                        "other_fees_amount", "delivery_net", "price_breakdown")
+                        "other_fees_amount", "delivery_net", "price_breakdown",
+                        "discount_code", "discount_label", "discount_delivery")
 
 
 async def _insert_order(row: dict):
@@ -1056,6 +1057,7 @@ async def _confirm_order(order: dict, source: str) -> dict:
                 "product_family": item.get("family", ""),
                 "price": item.get("price", 0),
                 "quantity": item.get("quantity", 1),
+                **({"discount_amount": item["discount"]} if item.get("discount") else {}),
             }
             for item in items if isinstance(item, dict)
         ]
@@ -1064,6 +1066,7 @@ async def _confirm_order(order: dict, source: str) -> dict:
 
     # Reduce stock now that payment succeeded (idempotent: this transition runs once).
     await _decrement_stock_for_items(items, source, order_id)
+    await _mark_discount_used(order)
 
     # Clear server cart
     user_id = order.get("user_id")
@@ -1179,6 +1182,14 @@ async def _create_order_from_stripe_session(stripe_session, source: str = "webho
         "status": "confirmed",
         "stripe_session_id": session_id,
     }
+    if qm.get("dc"):
+        dp, dd = num("dp"), num("dd")
+        for item, share in zip(validated_items, _allocate_discount(dp, validated_items, [])):
+            if share:
+                item["discount"] = share
+        order_data.update({"discount_code": str(qm["dc"])[:40], "discount_label": str(qm.get("dl") or "")[:40],
+                           "discount_amount": _cents(dp + dd), "discount_delivery": dd,
+                           "total": _cents(calculated_subtotal - dp + delivery - dd)})
 
     await _insert_order(order_data)
 
@@ -1191,6 +1202,7 @@ async def _create_order_from_stripe_session(stripe_session, source: str = "webho
             "product_family": item.get("family", ""),
             "price": item["price"],
             "quantity": item["quantity"],
+            **({"discount_amount": item["discount"]} if item.get("discount") else {}),
         }
         for item in validated_items
     ]
@@ -1200,6 +1212,7 @@ async def _create_order_from_stripe_session(stripe_session, source: str = "webho
     # Reduce stock for this freshly-confirmed order (same as _confirm_order does
     # for the normal pre-created path).
     await _decrement_stock_for_items(validated_items, source, order_id)
+    await _mark_discount_used(order_data)
 
     # Clear server cart
     user_id = meta.get("user_id")
@@ -1288,9 +1301,46 @@ async def create_checkout_session(request: Request):
 
     # Prices already include this country's taxes + duties; the delivery fee is added
     # on top. Worked out on the server (the same numbers the checkout page showed).
-    quote = await _checkout_quote(address.get("country", ""), calculated_subtotal, address.get("state", ""))
+    disc = None
+    code = _norm_code(body.get("code"))
+    if code:
+        disc, code_error = await _check_discount(code, user, validated_items)
+        if code_error:
+            return JSONResponse({"error": code_error, "code_error": True}, status_code=400)
+    quote = await _checkout_quote(address.get("country", ""), calculated_subtotal, address.get("state", ""), disc)
     if not quote.get("ok"):
         return JSONResponse({"error": quote.get("error", "We cannot deliver to this country yet.")}, status_code=400)
+    if disc and quote["total"] < 0.5:
+        return JSONResponse({"error": "This code cannot be used on this order.", "code_error": True}, status_code=400)
+    redemption_id = None
+    if disc:
+        d = quote["discount"]
+        for item, share in zip(validated_items, _allocate_discount(d["product"], validated_items, disc["row"].get("product_ids") or [])):
+            if share:
+                item["discount"] = share
+        # Close this customer's earlier unfinished payment pages that used the same code,
+        # then hold the code for this checkout (atomic, in the database).
+        try:
+            old = (await _db(supabase.table("discount_redemptions").select("stripe_session_id")
+                             .eq("code_id", disc["row"]["id"]).eq("user_id", str(user.id)).eq("status", "reserved"))).data or []
+            for r in old:
+                if r.get("stripe_session_id"):
+                    try:
+                        await _to_thread(stripe_client.v1.checkout.sessions.expire, r["stripe_session_id"])
+                    except Exception:
+                        pass
+            held = (await _db(supabase.rpc("reserve_discount", {
+                "p_code_id": disc["row"]["id"], "p_user": str(user.id), "p_email": str(user.email or ""),
+                "p_amount": d["total"], "p_minutes": DISCOUNT_HOLD_MINUTES}))).data
+        except Exception as e:
+            print(f"[discounts] reserve failed: {e}")
+            held = "error"
+        held = held[0] if isinstance(held, list) and held else held
+        if not str(held or "").startswith("ok:"):
+            msg = {"already_used": "You have already used this code.",
+                   "used_up": "This code has already been used."}.get(str(held), "This code could not be applied. Please try again.")
+            return JSONResponse({"error": msg, "code_error": True}, status_code=400)
+        redemption_id = str(held)[3:]
 
     # Auto-save first checkout address to user's profile if they have none.
     # This way the next time they checkout, the address autofills from their saved
@@ -1338,8 +1388,22 @@ async def create_checkout_session(request: Request):
         "instructions": instructions,
         "q": json.dumps({"d": quote["delivery"], "dn": quote["delivery_net"], "n": quote["product_net"],
                          "t": quote["taxes"], "u": quote["duties"], "f": quote["fees"],
-                         "tl": quote["tax_label"][:150]}, separators=(",", ":")),
+                         "tl": quote["tax_label"][:150],
+                         **({"dc": quote["discount"]["code"], "dl": quote["discount"]["label"][:40],
+                             "dp": quote["discount"]["product"], "dd": quote["discount"]["delivery"]}
+                            if quote.get("discount") else {})}, separators=(",", ":")),
     }
+    delivery_paid = _cents(quote["delivery"] - (quote["discount"]["delivery"] if quote.get("discount") else 0))
+    extra = {"expires_at": int(time.time()) + STRIPE_SESSION_MINUTES * 60}
+    if quote.get("discount") and quote["discount"]["product"] > 0:
+        try:
+            coupon = await _to_thread(stripe_client.v1.coupons.create, params={
+                "amount_off": int(round(quote["discount"]["product"] * 100)), "currency": "usd",
+                "duration": "once", "max_redemptions": 1, "name": f"Code {quote['discount']['code']}"[:40]})
+            extra["discounts"] = [{"coupon": coupon.id}]
+        except Exception as e:
+            await _release_discount(redemption_id)
+            return JSONResponse({"error": f"Could not apply the code: {e}"}, status_code=500)
 
     try:
         # Stripe's Python SDK is sync — run the checkout session creation in a
@@ -1353,8 +1417,8 @@ async def create_checkout_session(request: Request):
                 "shipping_options": [{
                     "shipping_rate_data": {
                         "type": "fixed_amount",
-                        "fixed_amount": {"amount": int(round(quote["delivery"] * 100)), "currency": "usd"},
-                        "display_name": "Delivery",
+                        "fixed_amount": {"amount": int(round(delivery_paid * 100)), "currency": "usd"},
+                        "display_name": "Delivery" + (" (with your code)" if delivery_paid < quote["delivery"] else ""),
                     },
                 }],
                 "customer_email": customer["email"],
@@ -1364,8 +1428,14 @@ async def create_checkout_session(request: Request):
                 },
                 "success_url": f"{base_url}/checkout/success?session_id={{CHECKOUT_SESSION_ID}}",
                 "cancel_url": f"{base_url}/checkout",
+                **extra,
             },
         )
+        if redemption_id:
+            try:
+                await _db(supabase.table("discount_redemptions").update({"stripe_session_id": session.id}).eq("id", redemption_id))
+            except Exception as e:
+                print(f"[discounts] could not link the hold to {session.id}: {e}")
 
         # Pre-create the order in our DB with status="pending" so abandoned
         # checkouts show up in /admin/orders. The webhook (or /checkout/success
@@ -1404,7 +1474,18 @@ async def create_checkout_session(request: Request):
 
         return JSONResponse({"url": session.url})
     except Exception as e:
+        await _release_discount(redemption_id)
         return JSONResponse({"error": str(e)}, status_code=500)
+
+
+async def _release_discount(redemption_id) -> None:
+    if not redemption_id:
+        return
+    try:
+        await _db(supabase.table("discount_redemptions").update({"status": "released"})
+                  .eq("id", redemption_id).eq("status", "reserved"))
+    except Exception:
+        pass
 
 
 @app.post("/api/stripe/webhook")
@@ -3317,9 +3398,11 @@ async def _sale_countries() -> list:
     return sorted(((c, COUNTRIES.get(c, c)) for c in codes), key=lambda x: x[1])
 
 
-async def _checkout_quote(country: str, subtotal: float, region: str = "") -> dict:
+async def _checkout_quote(country: str, subtotal: float, region: str = "", disc: Optional[dict] = None) -> dict:
     """What the customer pays for delivery to `country` (and US state `region`), and
-    the breakdown of that price for the invoice."""
+    the breakdown of that price for the invoice. `disc` = a checked discount code
+    ({"row": code row, "eligible": subtotal of the products it covers}): the discount
+    comes off the price first, and taxes/duties are worked out from what is paid."""
     country, region = (country or "").upper(), (region or "").upper()
     countries, charges = await _pricing_config()
     subtotal = _cents(subtotal)
@@ -3336,9 +3419,11 @@ async def _checkout_quote(country: str, subtotal: float, region: str = "") -> di
         rules = [r for r in charges if r.get("country") == country and r.get("region", "") in ("", region)]
         rules.sort(key=lambda r: (r.get("sort") or 0))
     delivery = _cents(row.get("delivery_fee"))
-    net, parts = _split_inclusive(subtotal, rules)
+    dp, dd = _discount_amounts(disc["row"], disc["eligible"], delivery) if disc else (0.0, 0.0)
+    paid_products, paid_delivery = _cents(subtotal - dp), _cents(delivery - dd)
+    net, parts = _split_inclusive(paid_products, rules)
     d_rules = [r for r in rules if r.get("on_delivery") and r.get("method") != "fixed"]
-    d_net, d_parts = _split_inclusive(delivery, d_rules)
+    d_net, d_parts = _split_inclusive(paid_delivery, d_rules)
     by_rule = {id(r): p for r, p in zip(rules, parts)}
     for r, p in zip(d_rules, d_parts):
         by_rule[id(r)] = _cents(by_rule[id(r)] + p)
@@ -3347,7 +3432,9 @@ async def _checkout_quote(country: str, subtotal: float, region: str = "") -> di
     sums = {k: _cents(sum(l["amount"] for l in lines if l["kind"] == k)) for k in CHARGE_KINDS}
     return {
         "ok": True, "country": country, "region": region,
-        "subtotal": subtotal, "delivery": delivery, "total": _cents(subtotal + delivery),
+        "subtotal": subtotal, "delivery": delivery, "total": _cents(paid_products + paid_delivery),
+        "discount": ({"code": disc["row"]["code"], "label": _discount_label(disc["row"]), "product": dp,
+                      "delivery": dd, "total": _cents(dp + dd)} if disc else None),
         "product_net": _cents(net), "delivery_net": _cents(d_net),
         "taxes": sums["tax"], "duties": sums["duty"], "fees": sums["fee"],
         "lines": lines,
@@ -3368,19 +3455,229 @@ def _quote_order_fields(q: dict) -> dict:
         "shipping": q["delivery"], "delivery_net": q["delivery_net"], "product_net": q["product_net"],
         "tax_amount": q["taxes"], "tax_label": q["tax_label"][:200], "duty_amount": q["duties"],
         "other_fees_amount": q["fees"], "price_breakdown": q["lines"], "total": q["total"],
+        **({"discount_amount": q["discount"]["total"], "discount_delivery": q["discount"]["delivery"],
+            "discount_code": q["discount"]["code"], "discount_label": q["discount"]["label"]} if q.get("discount") else {}),
     }
+
+
+# ── Discount codes (update 019) ──
+# Owners create codes on /admin/discounts. A code is checked on the checkout page
+# (quote), checked again and HELD for this customer when they go to pay
+# (reserve_discount SQL function, so the last use can't be taken twice), marked
+# 'used' when the payment is confirmed, and freed again if they leave without paying.
+
+DISCOUNT_HOLD_MINUTES = 35        # a little longer than the Stripe payment page lives
+STRIPE_SESSION_MINUTES = 31       # Stripe's minimum is 30
+_CODE_FAILS: dict = {}            # user / ip -> times of wrong codes
+CODE_FAIL_LIMIT, CODE_FAIL_WINDOW = 8, 600
+_NO_DISCOUNTS = "Discount codes are not set up yet (database update 019)."
+
+
+def _norm_code(code) -> str:
+    return re.sub(r"\s+", "", str(code or "")).upper()[:40]
+
+
+def _new_discount_code() -> str:
+    import secrets
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O or 1/I
+    pick = lambda n: "".join(secrets.choice(alphabet) for _ in range(n))
+    return f"MH-{pick(4)}-{pick(4)}"
+
+
+def _discount_label(row: dict) -> str:
+    v = float(row.get("value") or 0)
+    off = f"{v:g}%" if row.get("kind") == "percent" else f"${v:,.2f}".replace(".00", "")
+    return off + (" incl. delivery" if row.get("applies_delivery") else "")
+
+
+def _discount_offer(row: dict) -> str:
+    """Plain words for emails: '15% off' / '$30 off', and delivery if included."""
+    v = float(row.get("value") or 0)
+    off = (f"{v:g}% off" if row.get("kind") == "percent" else f"${v:,.2f}".replace(".00", "") + " off")
+    if row.get("applies_delivery"):
+        off += " (delivery included)"
+    return off
+
+
+def _ts(v):
+    if not v:
+        return None
+    try:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _discount_amounts(row: dict, eligible: float, delivery: float):
+    """(off the products, off the delivery), in dollars, never more than the price."""
+    v = float(row.get("value") or 0)
+    if row.get("kind") == "percent":
+        pct = min(v, 100) / 100
+        dp = _cents(eligible * pct)
+        dd = _cents(delivery * pct) if row.get("applies_delivery") else 0.0
+    else:
+        dp = _cents(min(v, eligible))
+        dd = _cents(min(v - dp, delivery)) if row.get("applies_delivery") else 0.0
+    return dp, dd
+
+
+def _allocate_discount(amount: float, items: list, product_ids: list) -> list:
+    """Each line's share of the product discount (lines the code covers, by value)."""
+    covered = [(not product_ids or i["id"] in product_ids) for i in items]
+    values = [i["price"] * i["quantity"] if c else 0 for i, c in zip(items, covered)]
+    total = sum(values)
+    shares, given = [], 0.0
+    last = max((k for k, v in enumerate(values) if v), default=-1)
+    for k, v in enumerate(values):
+        if k == last:
+            shares.append(_cents(amount - given))
+        else:
+            x = _cents(amount * v / total) if total else 0.0
+            shares.append(x); given += x
+    return shares
+
+
+async def _find_discount(code: str):
+    """The code's row, or None (unknown code, or update 019 not run)."""
+    code = _norm_code(code)
+    if not code:
+        return None
+    try:
+        rows = (await _db(supabase.table("discount_codes").select("*").eq("code", code))).data or []
+        return rows[0] if rows else None
+    except Exception:
+        return None
+
+
+async def _code_redemptions(code_id) -> list:
+    return (await _db(supabase.table("discount_redemptions").select("*").eq("code_id", code_id))).data or []
+
+
+def _live(r: dict, now=None) -> bool:
+    """A redemption that counts: paid, or still being paid."""
+    now = now or datetime.now(timezone.utc)
+    return r.get("status") == "used" or (r.get("status") == "reserved" and (_ts(r.get("reserved_until")) or now) > now)
+
+
+async def _check_discount(code: str, user, items: list):
+    """Check a code for this signed-in customer and these (validated) items.
+    Returns ({"row", "eligible"}, "") or (None, reason the customer can read)."""
+    row = await _find_discount(code)
+    if not row or not row.get("active"):
+        return None, "This code is not valid. Please check it and try again."
+    now = datetime.now(timezone.utc)
+    if (_ts(row.get("starts_at")) or now) > now:
+        return None, "This code is not active yet."
+    if row.get("ends_at") and _ts(row["ends_at"]) and _ts(row["ends_at"]) <= now:
+        return None, "This code has expired."
+    email = str(getattr(user, "email", "") or "").strip().lower()
+    if row.get("customer_email") and row["customer_email"].strip().lower() != email:
+        return None, "This code is linked to another account. Please sign in with the account it was sent to."
+    uid = str(getattr(user, "id", "") or "")
+    reds = await _code_redemptions(row["id"])
+    if row.get("once_per_customer") and any(r.get("user_id") == uid and r.get("status") == "used" for r in reds):
+        return None, "You have already used this code."
+    others = [r for r in reds if _live(r, now) and not (r.get("user_id") == uid and r.get("status") == "reserved")]
+    if row.get("max_uses") and len(others) >= int(row["max_uses"]):
+        return None, "This code has already been used."
+    subtotal = sum(i["price"] * i["quantity"] for i in items)
+    if float(row.get("min_order") or 0) > subtotal + 0.001:
+        return None, f"The minimum order for this code is ${float(row['min_order']):,.2f} (before delivery)."
+    ids = row.get("product_ids") or []
+    eligible = sum(i["price"] * i["quantity"] for i in items if not ids or i["id"] in ids)
+    if eligible <= 0:
+        return None, "This code does not apply to the products in your order."
+    return {"row": row, "eligible": _cents(eligible)}, ""
+
+
+def _code_tries_blocked(key: str) -> bool:
+    now = time.time()
+    _CODE_FAILS[key] = [t for t in _CODE_FAILS.get(key, []) if now - t < CODE_FAIL_WINDOW]
+    return len(_CODE_FAILS[key]) >= CODE_FAIL_LIMIT
+
+
+def _code_failed(key: str) -> None:
+    _CODE_FAILS.setdefault(key, []).append(time.time())
+
+
+def _cart_items(raw) -> list:
+    """[{id, price, quantity}] from the catalogue (never the browser's prices)."""
+    out = []
+    for item in raw or []:
+        p = get_product(str((item or {}).get("id") or ""))
+        if p:
+            out.append({"id": p.get("id") or item.get("id"), "price": p["price"],
+                        "quantity": max(1, min(int(item.get("quantity") or 1), 99))})
+    return out
+
+
+async def _mark_discount_used(order: dict) -> None:
+    """On payment: the held code becomes 'used' (payment always wins, even if the hold ran out)."""
+    if not order.get("discount_code"):
+        return
+    try:
+        sid = order.get("stripe_session_id") or ""
+        patch = {"status": "used", "order_id": order.get("id", ""), "order_total": float(order.get("total") or 0),
+                 "used_at": datetime.now(timezone.utc).isoformat()}
+        res = await _db(supabase.table("discount_redemptions").update(patch).eq("stripe_session_id", sid)) if sid else None
+        if not (res and res.data):
+            row = await _find_discount(order["discount_code"])
+            if row:
+                await _db(supabase.table("discount_redemptions").insert({
+                    **patch, "code_id": row["id"], "code": row["code"], "user_id": str(order.get("user_id") or ""),
+                    "email": order.get("customer_email", ""), "stripe_session_id": sid,
+                    "discount_amount": float(order.get("discount_amount") or 0)}))
+    except Exception as e:
+        print(f"[discounts] could not mark {order.get('discount_code')} used for {order.get('id')}: {e}")
+
+
+def _discount_rows(o: dict) -> list:
+    """Extra invoice rows for a discounted order: [(label, amount)] (negative = discount)."""
+    total_off = float(o.get("discount_amount") or 0)
+    if total_off <= 0:
+        return []
+    dd = float(o.get("discount_delivery") or 0)
+    name = "Discount" + (f" ({o.get('discount_code')}" + (f", {o.get('discount_label')}" if o.get("discount_label") else "") + ")"
+                         if o.get("discount_code") else "")
+    rows = [("Items total", _cents(o.get("subtotal"))), (name, -_cents(total_off - dd))]
+    rows.append(("Delivery", _cents(o.get("shipping"))))
+    if dd > 0:
+        rows.append(("Delivery discount", -_cents(dd)))
+    return [r for r in rows if r[1] != 0 or r[0] in ("Items total", "Delivery")]
+
+
+templates.env.globals["discount_rows"] = _discount_rows
 
 
 @app.post("/api/checkout/quote")
 async def checkout_quote(request: Request):
-    """Itemised total for the checkout page (prices from the server's catalogue)."""
+    """Itemised total for the checkout page (prices from the server's catalogue).
+    With `code`, the discount is checked for the signed-in customer and applied."""
     body = await request.json()
-    subtotal = 0.0
-    for item in body.get("items", []) or []:
-        p = get_product(str(item.get("id") or ""))
-        if p:
-            subtotal += p["price"] * max(1, min(int(item.get("quantity") or 1), 99))
-    return JSONResponse(await _checkout_quote(str(body.get("country") or ""), subtotal, str(body.get("region") or "")))
+    items = _cart_items(body.get("items"))
+    subtotal = sum(i["price"] * i["quantity"] for i in items)
+    disc, code_error = None, ""
+    code = _norm_code(body.get("code"))
+    if code:
+        user = await get_authenticated_user(request)
+        key = "u:" + str(user.id) if user else "ip:" + _client_ip(request)
+        if not user:
+            code_error = "Please sign in to use a code."
+        elif _code_tries_blocked(key):
+            code_error = "Too many codes tried. Please wait a few minutes and try again."
+        else:
+            disc, code_error = await _check_discount(code, user, items)
+            if code_error:
+                _code_failed(key)
+    q = await _checkout_quote(str(body.get("country") or ""), subtotal, str(body.get("region") or ""), disc)
+    if q.get("ok") and disc and q["total"] < 0.5:
+        q = await _checkout_quote(str(body.get("country") or ""), subtotal, str(body.get("region") or ""))
+        code_error = "This code cannot be used on this order."
+    if code:
+        q["code"] = code
+        q["code_error"] = code_error
+    return JSONResponse(q)
 
 
 # ── Invoice (printable page; link signed so only the customer + owners can open it) ──
@@ -3747,6 +4044,217 @@ async def admin_blocked_remove(block_id: str, request: Request):
     await _db(supabase.table("blocked_senders").delete().eq("id", block_id))
     return JSONResponse({"success": True})
 
+# ── Admin: Discount codes (owners) ──
+
+@app.get("/admin/discounts", response_class=HTMLResponse)
+async def admin_discounts_page(request: Request):
+    return templates.TemplateResponse(request=request, name="admin/discounts.html", context=get_context())
+
+
+def _discount_status(row: dict, reds: list, now) -> str:
+    used = sum(1 for r in reds if r.get("status") == "used")
+    if not row.get("active"):
+        return "Disabled"
+    if row.get("max_uses") and used >= int(row["max_uses"]):
+        return "Used"
+    if row.get("ends_at") and _ts(row["ends_at"]) and _ts(row["ends_at"]) <= now:
+        return "Expired"
+    if (_ts(row.get("starts_at")) or now) > now:
+        return "Scheduled"
+    return "Active"
+
+
+@app.get("/api/admin/discounts")
+async def admin_discounts_list(request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        codes, reds = await asyncio.gather(
+            _db(supabase.table("discount_codes").select("*").order("created_at", desc=True).limit(2000)),
+            _db(supabase.table("discount_redemptions").select("*").neq("status", "released").limit(10000)),
+        )
+    except Exception:
+        return JSONResponse({"error": _NO_DISCOUNTS, "codes": []}, status_code=503)
+    now = datetime.now(timezone.utc)
+    by_code: dict = {}
+    for r in reds.data or []:
+        by_code.setdefault(r["code_id"], []).append(r)
+    out = []
+    for row in codes.data or []:
+        rs = by_code.get(row["id"], [])
+        used = [r for r in rs if r.get("status") == "used"]
+        out.append({**row, "label": _discount_label(row), "status": _discount_status(row, rs, now),
+                    "uses": len(used), "in_checkout": sum(1 for r in rs if r.get("status") == "reserved" and _live(r, now)),
+                    "sales": _cents(sum(float(r.get("order_total") or 0) for r in used)),
+                    "discount_given": _cents(sum(float(r.get("discount_amount") or 0) for r in used)),
+                    "redemptions": [{k: r.get(k) for k in ("email", "order_id", "used_at", "discount_amount", "order_total")}
+                                    for r in sorted(used, key=lambda r: r.get("used_at") or "", reverse=True)]})
+    products = [{"id": pid, "name": p["name"]} for pid, p in get_products_dict().items()]
+    return JSONResponse({"codes": out, "products": products})
+
+
+def _discount_fields(body: dict) -> dict:
+    """Validate the form. Raises ValueError with a message for the owner."""
+    kind = body.get("kind")
+    if kind not in ("percent", "fixed"):
+        raise ValueError("Choose a percentage or a fixed amount.")
+    value = _money_in(body.get("value"), "The discount", 100 if kind == "percent" else 100000)
+    if value <= 0:
+        raise ValueError("The discount must be more than 0.")
+    starts, ends = _ts(body.get("starts_at")) or datetime.now(timezone.utc), _ts(body.get("ends_at"))
+    if body.get("ends_at") and not ends:
+        raise ValueError("The end date is not valid.")
+    if ends and ends <= starts:
+        raise ValueError("The end date must be after the start date.")
+    max_uses = body.get("max_uses")
+    if max_uses in (None, "", 0, "0"):
+        max_uses = None
+    else:
+        try:
+            max_uses = int(max_uses)
+        except (TypeError, ValueError):
+            raise ValueError("Number of uses must be a whole number.")
+        if max_uses < 1 or max_uses > 100000:
+            raise ValueError("Number of uses must be between 1 and 100,000 (or empty for unlimited).")
+    email = str(body.get("customer_email") or "").strip().lower()
+    if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise ValueError("The customer email is not valid.")
+    ids = [str(x) for x in (body.get("product_ids") or []) if get_product(str(x), include_hidden=True)]
+    return {"kind": kind, "value": value, "applies_delivery": bool(body.get("applies_delivery")),
+            "starts_at": starts.isoformat(), "ends_at": ends.isoformat() if ends else None,
+            "max_uses": max_uses, "once_per_customer": bool(body.get("once_per_customer", True)),
+            "customer_email": email, "min_order": _money_in(body.get("min_order"), "The minimum order"),
+            "product_ids": ids, "note": str(body.get("note") or "").strip()[:300]}
+
+
+async def _send_code_email(row: dict, to: str, name: str) -> tuple:
+    until = _ts(row.get("ends_at"))
+    terms = ("It is for your account and can be used once." if row.get("customer_email") and row.get("max_uses") == 1
+             else "It can be used once." if row.get("max_uses") == 1 else "")
+    if float(row.get("min_order") or 0) > 0:
+        terms = (terms + f" Minimum order ${float(row['min_order']):,.2f}.").strip()
+    ok, pid, err = await _send_with_retry(
+        email_service.send_discount_code, to, name, row["code"], _discount_offer(row),
+        until.strftime("%-d %B %Y") if until else "", f"{SITE_URL}/shop", terms)
+    return ok, err
+
+
+@app.post("/api/admin/discounts")
+async def admin_discounts_create(request: Request):
+    """One code (own text or made for you) or a batch of one-time codes."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    owner = await _resolve_staff(request)
+    body = await request.json()
+    try:
+        fields = _discount_fields(body)
+        count = int(body.get("count") or 1)
+    except (ValueError, TypeError) as e:
+        return JSONResponse({"error": str(e) or "Please check the form."}, status_code=400)
+    if count < 1 or count > 500:
+        return JSONResponse({"error": "You can make between 1 and 500 codes at a time."}, status_code=400)
+    own = _norm_code(body.get("code"))
+    if own and (count > 1 or not re.match(r"^[A-Z0-9][A-Z0-9-]{2,29}$", own)):
+        return JSONResponse({"error": "Your own code must be 3 to 30 letters, numbers or dashes (one code only)."}, status_code=400)
+    if count > 1 and fields["customer_email"]:
+        return JSONResponse({"error": "A batch cannot be linked to one customer. Make one code for that customer instead."}, status_code=400)
+    batch = (fields["note"] or "Batch") + " · " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M") if count > 1 else ""
+    rows = [{**fields, "code": own or _new_discount_code(), "batch": batch,
+             "created_by": owner.email if owner else ""} for _ in range(count)]
+    try:
+        if own and (await _find_discount(own)):
+            return JSONResponse({"error": "This code already exists. Choose another."}, status_code=400)
+        res = await _db(supabase.table("discount_codes").insert(rows))
+    except Exception as e:
+        print(f"[discounts] create failed: {e}")
+        return JSONResponse({"error": _NO_DISCOUNTS}, status_code=503)
+    created = res.data or rows
+    emailed = None
+    if count == 1 and body.get("send_email") and fields["customer_email"]:
+        ok, err = await _send_code_email(created[0], fields["customer_email"], str(body.get("customer_name") or "").strip()[:80])
+        emailed = {"ok": ok, "error": err}
+    return JSONResponse({"success": True, "codes": [r["code"] for r in created], "batch": batch, "emailed": emailed})
+
+
+@app.patch("/api/admin/discounts/{code_id}")
+async def admin_discounts_update(code_id: str, request: Request):
+    """Disable / enable, or change the end date or the note."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    patch = {}
+    if "active" in body:
+        patch["active"] = bool(body["active"])
+    if "ends_at" in body:
+        ends = _ts(body["ends_at"]) if body["ends_at"] else None
+        if body["ends_at"] and not ends:
+            return JSONResponse({"error": "The end date is not valid."}, status_code=400)
+        patch["ends_at"] = ends.isoformat() if ends else None
+    if "note" in body:
+        patch["note"] = str(body["note"] or "").strip()[:300]
+    if not patch:
+        return JSONResponse({"error": "Nothing to change"}, status_code=400)
+    res = await _db(supabase.table("discount_codes").update(patch).eq("id", code_id))
+    if not res.data:
+        return JSONResponse({"error": "Code not found"}, status_code=404)
+    return JSONResponse({"success": True})
+
+
+@app.delete("/api/admin/discounts/{code_id}")
+async def admin_discounts_delete(code_id: str, request: Request):
+    """Only a code nobody has used can be deleted (otherwise: Disable it)."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    reds = await _code_redemptions(code_id)
+    if any(r.get("status") == "used" for r in reds):
+        return JSONResponse({"error": "This code has been used, so it is kept for your records. Disable it instead."}, status_code=409)
+    await _db(supabase.table("discount_codes").delete().eq("id", code_id))
+    return JSONResponse({"success": True})
+
+
+@app.post("/api/admin/discounts/{code_id}/send")
+async def admin_discounts_send(code_id: str, request: Request):
+    """Email a code to a customer (branded 'A Gift From Maison Henius')."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    rows = (await _db(supabase.table("discount_codes").select("*").eq("id", code_id))).data
+    if not rows:
+        return JSONResponse({"error": "Code not found"}, status_code=404)
+    row = rows[0]
+    to = str(body.get("email") or row.get("customer_email") or "").strip().lower()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to):
+        return JSONResponse({"error": "Enter the customer's email address."}, status_code=400)
+    if row.get("customer_email") and row["customer_email"] != to:
+        return JSONResponse({"error": f"This code only works for {row['customer_email']}."}, status_code=400)
+    ok, err = await _send_code_email(row, to, str(body.get("name") or "").strip()[:80])
+    if not ok:
+        return JSONResponse({"error": f"The email could not be sent: {err}"}, status_code=502)
+    return JSONResponse({"success": True})
+
+
+@app.get("/api/admin/discounts/export")
+async def admin_discounts_export(request: Request, batch: str = ""):
+    """CSV of codes (one batch, or all) for a spreadsheet."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    import csv, io
+    q = supabase.table("discount_codes").select("*").order("created_at")
+    if batch:
+        q = q.eq("batch", batch)
+    rows = (await _db(q)).data or []
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Code", "Discount", "Valid from", "Valid until", "Uses allowed", "For customer", "Minimum order", "Note"])
+    for r in rows:
+        w.writerow([r["code"], _discount_label(r), (r.get("starts_at") or "")[:16].replace("T", " "),
+                    (r.get("ends_at") or "")[:16].replace("T", " "), r.get("max_uses") or "unlimited",
+                    r.get("customer_email") or "anyone", r.get("min_order") or 0, r.get("note") or ""])
+    name = re.sub(r"[^A-Za-z0-9-]+", "-", batch or "all")[:40]
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="discount-codes-{name}.csv"'})
+
+
 @app.get("/api/admin/stats")
 async def get_admin_stats(request: Request):
     admin = await get_admin_user(request)
@@ -3754,7 +4262,7 @@ async def get_admin_stats(request: Request):
         return JSONResponse({"error": "Admin access required"}, status_code=401)
     # Parallelize the two independent selects
     orders, messages = await asyncio.gather(
-        _db(supabase.table("orders").select("total,status")),
+        _db(supabase.table("orders").select("total,status,discount_amount")),
         _db(supabase.table("messages").select("*").eq("read", False)),
     )
     orders_list = orders.data if orders.data and isinstance(orders.data, list) else []
@@ -3766,11 +4274,13 @@ async def get_admin_stats(request: Request):
     paid_orders = [o for o in orders_list if isinstance(o, dict) and o.get("status") in PAID_STATUSES]
     pending_orders = [o for o in orders_list if isinstance(o, dict) and o.get("status") == "pending"]
     revenue = sum(float(o.get("total", 0)) for o in paid_orders)
+    discounts = sum(float(o.get("discount_amount") or 0) for o in paid_orders)
 
     return JSONResponse({
         "total_orders": len(paid_orders),
         "pending_orders": len(pending_orders),
         "revenue": revenue,
+        "discounts": _cents(discounts),
         # Unread messages in the Inbox (spam and archived are never counted).
         "messages": len([m for m in messages_list if isinstance(m, dict) and m.get("status", "inbox") == "inbox"]),
     })

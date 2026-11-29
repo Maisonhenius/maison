@@ -165,6 +165,30 @@ def send_new_message_alert(to_email: str, sender_name: str, sender_email: str, m
     })
 
 
+def send_discount_code(to_email: str, name: str, code: str, offer: str, until: str, shop_link: str, terms: str = ""):
+    """'A gift from Maison Henius': a discount code sent from Admin > Discount codes."""
+    e = html.escape
+    body = ((f"Dear {e(name)},<br><br>" if name else "")
+            + f"With our compliments, here is {e(offer)} on your next order at Maison Henius.<br><br>"
+            + "<div style=\"text-align:center;margin:8px 0 18px\"><span style=\"display:inline-block;padding:12px 22px;"
+              "border:1px solid #b8a44e;letter-spacing:0.18em;font-size:18px;color:#0a0a08\">" + e(code) + "</span></div>"
+            + "Enter this code at checkout, under <em>Have a code?</em>"
+            + (f" It can be used until {e(until)}." if until else ".")
+            + (" " + e(terms) if terms else ""))
+    return resend.Emails.send({
+        "from": FROM_EMAIL,
+        "to": [to_email],
+        "subject": "A Gift From Maison Henius",
+        "html": _base_html(
+            headline="A Gift For You",
+            body_content=body,
+            cta_text="Discover the Collection",
+            cta_url=shop_link,
+            footer_note="This code is for you. If you did not expect this email, you can ignore it.",
+        ),
+    })
+
+
 def send_password_reset(to_email: str, reset_link: str):
     """Send branded password reset email via Resend."""
     return resend.Emails.send({
@@ -415,7 +439,12 @@ def send_order_confirmation(to_email: str, name: str, order: dict, lines: list, 
     where = ", ".join(x for x in (a.get("city"), a.get("country")) if x)
     body = ((f"Dear {e(name)},<br><br>" if name else "")
             + f"Thank you. Your order <strong>{e(str(order.get('id', '')))}</strong> is confirmed and is being prepared.<br><br>"
-            + rows + f"Delivery &mdash; {money(order.get('shipping'))}<br>"
+            + rows
+            + (f"Discount ({e(str(order.get('discount_code') or ''))}) &mdash; &minus;{money(float(order.get('discount_amount') or 0) - float(order.get('discount_delivery') or 0))}<br>"
+               if float(order.get('discount_amount') or 0) - float(order.get('discount_delivery') or 0) > 0 else "")
+            + f"Delivery &mdash; {money(order.get('shipping'))}<br>"
+            + (f"Delivery discount &mdash; &minus;{money(order.get('discount_delivery'))}<br>"
+               if float(order.get('discount_delivery') or 0) > 0 else "")
             + f"<strong>Total paid: {money(order.get('total'))}</strong><br><br>"
             + "<span style=\"font-size:12px;opacity:0.8\">Breakdown (prices include taxes and duties):<br>" + breakdown + "</span><br>"
             + (f"Delivering to {e(where)}. " if where else "")

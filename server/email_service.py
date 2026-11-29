@@ -170,8 +170,8 @@ def send_discount_code(to_email: str, name: str, code: str, offer: str, until: s
     e = html.escape
     body = ((f"Dear {e(name)},<br><br>" if name else "")
             + f"With our compliments, here is {e(offer)} on your next order at Maison Henius.<br><br>"
-            + "<div style=\"text-align:center;margin:8px 0 18px\"><span style=\"display:inline-block;padding:12px 22px;"
-              "border:1px solid #b8a44e;letter-spacing:0.18em;font-size:18px;color:#0a0a08\">" + e(code) + "</span></div>"
+            + "<span style=\"display:block;text-align:center;margin:8px 0 18px\"><span style=\"display:inline-block;padding:12px 22px;"
+              "border:1px solid #b8a44e;letter-spacing:0.18em;font-size:18px;font-weight:500;color:#ffffff !important\">" + e(code) + "</span></span>"
             + "Enter this code at checkout, under <em>Have a code?</em>"
             + (f" It can be used until {e(until)}." if until else ".")
             + (" " + e(terms) if terms else ""))

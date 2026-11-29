@@ -8,7 +8,7 @@
   /* Stat cards */
   .stats {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
     gap: 1.5rem;
     margin-bottom: 2rem;
   }
@@ -117,6 +117,10 @@
     <div class="stat-card__label">Unread Messages</div>
     <div class="stat-card__value">0</div>
   </div>
+  <div class="stat-card">
+    <div class="stat-card__label">Discounts Given</div>
+    <div class="stat-card__value">$0.00</div>
+  </div>
 </div>
 
 <div class="table-card">
@@ -190,6 +194,7 @@
       statValues[1].textContent = '$' + (parseFloat(stats.revenue) || 0).toFixed(2);
       statValues[2].textContent = stats.pending_orders || 0;
       statValues[3].textContent = stats.messages || 0;
+      if (statValues[4]) statValues[4].textContent = '$' + (parseFloat(stats.discounts) || 0).toFixed(2);
 
       /* Recent orders (last 5) */
       var orders = (ordersData.orders || []).slice(0, 5);

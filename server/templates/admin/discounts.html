@@ -1,0 +1,304 @@
+{% extends "admin/layout.html" %}
+{% block title %}Discount codes - Maison Henius{% endblock %}
+{% block nav_discounts %}admin__nav-item--active{% endblock %}
+{% block heading %}Discount codes{% endblock %}
+
+{% block styles %}
+{% include "admin/_fulfilment_styles.html" %}
+<style>
+  .dc [hidden] { display: none !important; }
+  .dc-new > summary { list-style: none; cursor: pointer; display: inline-flex; }
+  .dc-new > summary::-webkit-details-marker { display: none; }
+  .dc-form { margin-top: 1rem; }
+  .dc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.8rem 1rem; }
+  .dc-sec { margin-top: 1.2rem; padding-top: 1rem; border-top: 1px solid #f0ece2; }
+  .dc-sec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+  .dc-sec h3 { margin: 0 0 0.7rem; font: 500 0.72rem 'Montserrat', sans-serif; letter-spacing: 0.12em; text-transform: uppercase; color: #8a7a32; }
+  .dc-choice { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+  .dc-choice label { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.75rem 0.9rem; border: 1px solid #e2ddd0; border-radius: 6px; cursor: pointer; flex: 1 1 240px; background: #fff; }
+  .dc-choice label:has(input:checked) { border-color: #b8a44e; background: #fcfaf1; }
+  .dc-choice b { display: block; font-weight: 500; font-size: 0.85rem; }
+  .dc-choice small { color: #7a7466; font-size: 0.75rem; line-height: 1.5; }
+  .dc-check { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; min-height: 40px; cursor: pointer; }
+  .dc-check input, .dc-choice input { width: 18px; height: 18px; accent-color: #b8a44e; flex: none; margin-top: 1px; }
+  .dc-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 1rem; margin-top: 0.3rem; }
+  .dc-preview { margin-top: 1rem; padding: 0.8rem 1rem; background: #fcfbf8; border: 1px dashed #e2ddd0; border-radius: 6px; font-size: 0.82rem; line-height: 1.7; }
+  .dc-done { margin-top: 1rem; padding: 1rem; background: #f6f9f2; border: 1px solid #cfe0bf; border-radius: 6px; }
+  .dc-codes { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.6rem 0; max-height: 200px; overflow: auto; }
+  .dc-code { font: 500 0.85rem/1 ui-monospace, Menlo, monospace; letter-spacing: 0.06em; padding: 0.45rem 0.6rem; border: 1px solid #b8a44e; border-radius: 4px; background: #fff; }
+  .dc-bar { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; justify-content: space-between; margin: 1.4rem 0 0.8rem; }
+  .dc-tabs { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+  .dc-tab { min-height: 38px; padding: 0 0.9rem; border: 1px solid #ddd; background: #fff; cursor: pointer; font: 400 0.78rem 'Montserrat', sans-serif; color: #555; }
+  .dc-tab[aria-selected="true"] { background: #0a0a08; color: #e9db90; border-color: #0a0a08; }
+  .dc-row { cursor: pointer; }
+  .dc-row td:first-child { font-family: ui-monospace, Menlo, monospace; letter-spacing: 0.04em; }
+  .dc-detail td { background: #fcfbf8; }
+  .dc-detail .dc-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: flex-end; margin-top: 0.8rem; }
+  .dc-small { font-size: 0.78rem; color: #7a7466; line-height: 1.7; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="dc">
+  <p class="ff-intro">Codes customers type at checkout. The discount comes off the price first; taxes and duties on the invoice are then worked out from what the customer actually pays. A code is held for 30 minutes while someone is paying, and becomes free again if they leave without paying.</p>
+  <div class="ff-error" id="dcErr" hidden></div>
+
+  <details class="dc-new" id="dcNew">
+    <summary class="ff-btn">+ New code</summary>
+    <form class="ff-card dc-form" id="dcForm" novalidate>
+      <div class="dc-sec">
+        <h3>Who can use it</h3>
+        <div class="dc-choice">
+          <label><input type="radio" name="who" value="one" checked><span><b>One customer (personal)</b><small>Only works when signed in with this customer's email. Best for one-time offers.</small></span></label>
+          <label><input type="radio" name="who" value="anyone"><span><b>Anyone with the code</b><small>For a campaign, an event or a list of guests. You can make many one-time codes at once.</small></span></label>
+        </div>
+        <div class="dc-grid ff-mt" data-show="one">
+          <div class="ff-field"><label class="ff-label" for="dcEmail">Customer email</label><input class="ff-input" id="dcEmail" type="email" autocomplete="off" placeholder="name@example.com"></div>
+          <div class="ff-field"><label class="ff-label" for="dcName">Name for the email <span class="ff-muted">(optional)</span></label><input class="ff-input" id="dcName" maxlength="80" placeholder="e.g. Leila"></div>
+        </div>
+        <label class="dc-check" data-show="one"><input type="checkbox" id="dcSend" checked> Send the code to the customer by email now ("A Gift From Maison Henius")</label>
+        <div class="dc-grid ff-mt" data-show="anyone">
+          <div class="ff-field"><label class="ff-label" for="dcCount">How many codes</label><input class="ff-input" id="dcCount" type="number" min="1" max="500" value="1"><span class="dc-small">More than 1 = a batch of different codes, ready to download.</span></div>
+          <div class="ff-field" id="dcOwnWrap"><label class="ff-label" for="dcOwn">Your own code <span class="ff-muted">(optional)</span></label><input class="ff-input" id="dcOwn" maxlength="30" placeholder="e.g. AMBERHOUR" style="text-transform:uppercase"><span class="dc-small">Leave empty and one is made for you.</span></div>
+        </div>
+      </div>
+
+      <div class="dc-sec">
+        <h3>The discount</h3>
+        <div class="dc-grid">
+          <div class="ff-field"><label class="ff-label" for="dcKind">Type</label>
+            <select class="ff-input" id="dcKind"><option value="percent">Percentage off (%)</option><option value="fixed">Fixed amount off ($)</option></select></div>
+          <div class="ff-field"><label class="ff-label" for="dcValue" id="dcValueLabel">Percentage</label><input class="ff-input" id="dcValue" type="number" min="0" step="0.01" placeholder="15"></div>
+          <div class="ff-field"><label class="ff-label" for="dcMin">Minimum order ($) <span class="ff-muted">(optional)</span></label><input class="ff-input" id="dcMin" type="number" min="0" step="0.01" placeholder="0"></div>
+        </div>
+        <label class="dc-check"><input type="checkbox" id="dcDelivery"> Also take the discount off the delivery fee</label>
+      </div>
+
+      <div class="dc-sec">
+        <h3>When and how often</h3>
+        <div class="dc-grid">
+          <div class="ff-field"><label class="ff-label" for="dcFrom">Valid from</label><input class="ff-input" id="dcFrom" type="datetime-local"></div>
+          <div class="ff-field"><label class="ff-label" for="dcUntil">Valid until <span class="ff-muted">(empty = no end)</span></label><input class="ff-input" id="dcUntil" type="datetime-local"></div>
+          <div class="ff-field"><label class="ff-label" for="dcUses">Number of uses <span class="ff-muted">(per code)</span></label><input class="ff-input" id="dcUses" type="number" min="1" value="1"><span class="dc-small">Empty = unlimited.</span></div>
+        </div>
+        <label class="dc-check" data-show="anyone"><input type="checkbox" id="dcOnce" checked> Each customer can use it only once</label>
+      </div>
+
+      <div class="dc-sec">
+        <h3>Products</h3>
+        <label class="dc-check"><input type="checkbox" id="dcAll" checked> Every product</label>
+        <div class="dc-products" id="dcProducts" hidden></div>
+      </div>
+
+      <div class="dc-sec">
+        <div class="ff-field"><label class="ff-label" for="dcNote">Note for you <span class="ff-muted">(not shown to customers)</span></label><input class="ff-input" id="dcNote" maxlength="300" placeholder="e.g. VIP – Dubai event"></div>
+        <div class="dc-preview" id="dcPreview"></div>
+        <div class="ff-actions ff-mt"><button class="ff-btn" type="submit" id="dcCreate">Create code</button></div>
+      </div>
+    </form>
+  </details>
+
+  <div class="dc-done" id="dcDone" hidden></div>
+
+  <div class="dc-bar">
+    <div class="dc-tabs" id="dcTabs">
+      <button class="dc-tab" data-s="" aria-selected="true">All</button>
+      <button class="dc-tab" data-s="Active">Active</button>
+      <button class="dc-tab" data-s="Scheduled">Scheduled</button>
+      <button class="dc-tab" data-s="Used">Used</button>
+      <button class="dc-tab" data-s="Expired">Expired</button>
+      <button class="dc-tab" data-s="Disabled">Disabled</button>
+    </div>
+    <input class="ff-input" id="dcSearch" placeholder="Search code, email or note" style="max-width:260px" aria-label="Search codes">
+  </div>
+  <div class="ff-card ff-scroll">
+    <table class="ff-table">
+      <thead><tr><th>Code</th><th>Discount</th><th>For</th><th>Valid until</th><th class="ff-num">Used</th><th class="ff-num">Sales</th><th>Status</th></tr></thead>
+      <tbody id="dcList"><tr><td colspan="7" class="ff-muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  if (window._discountsBound) return;
+  window._discountsBound = true;
+  document.addEventListener('turbo:load', function () {
+    var form = document.getElementById('dcForm');
+    if (!form) return;
+    var $ = function (id) { return document.getElementById(id); };
+    var err = $('dcErr'), codes = [], products = [], filter = '', openId = null;
+    var CHIP = { Active: 'ok', Scheduled: 'info', Used: 'muted', Expired: 'warn', Disabled: 'bad' };
+
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+    function usd(n) { return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function day(iso) { return iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'No end'; }
+    function fail(e) { err.textContent = (e && e.message) || 'Something went wrong. Please try again.'; err.hidden = false; window.scrollTo(0, 0); }
+    function call(url, method, body) {
+      return MH.fetch(url, { method: method || 'GET', body: body ? JSON.stringify(body) : undefined })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not save. Please try again.'); return d; }); });
+    }
+    function local(d) { var z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16); }
+    function iso(v) { return v ? new Date(v).toISOString() : ''; }
+    function who() { return form.querySelector('[name="who"]:checked').value; }
+
+    // defaults: from now, for 30 days
+    $('dcFrom').value = local(new Date());
+    $('dcUntil').value = local(new Date(Date.now() + 30 * 864e5));
+
+    function sync() {
+      var w = who();
+      form.querySelectorAll('[data-show]').forEach(function (x) { x.hidden = x.dataset.show !== w; });
+      $('dcValueLabel').textContent = $('dcKind').value === 'percent' ? 'Percentage' : 'Amount ($)';
+      $('dcValue').placeholder = $('dcKind').value === 'percent' ? '15' : '30';
+      $('dcProducts').hidden = $('dcAll').checked;
+      var many = w === 'anyone' && Number($('dcCount').value) > 1;
+      $('dcOwnWrap').hidden = many;
+      $('dcCreate').textContent = many ? 'Create ' + Number($('dcCount').value) + ' codes' : 'Create code';
+      preview();
+    }
+    function preview() {
+      var v = Number($('dcValue').value || 0), kind = $('dcKind').value;
+      var off = kind === 'percent' ? v + '% off' : usd(v) + ' off';
+      var p = [];
+      p.push('<b>' + (v ? off : 'Enter the discount') + '</b>' + ($('dcDelivery').checked ? ', also on delivery' : ', products only (delivery at the full fee)') + '.');
+      if (who() === 'one') p.push('Only for ' + ($('dcEmail').value || 'the customer\'s email') + '.');
+      else p.push(Number($('dcCount').value) > 1 ? $('dcCount').value + ' different codes, each usable ' + ($('dcUses').value ? $('dcUses').value + ' time(s)' : 'without limit') + '.' : 'Anyone with the code' + ($('dcOnce').checked ? ', once per customer.' : '.'));
+      p.push('From ' + day(iso($('dcFrom').value)) + ' until ' + day(iso($('dcUntil').value)) + '.');
+      if (Number($('dcMin').value) > 0) p.push('Minimum order ' + usd($('dcMin').value) + '.');
+      if (v && kind === 'percent') p.push('Example: on a $270 bottle the customer pays ' + usd(270 * (1 - Math.min(v, 100) / 100)) + ' for the product.');
+      var box = $('dcPreview'); box.innerHTML = '';
+      p.forEach(function (t, i) { var s = document.createElement('span'); s.innerHTML = t.replace(/</g, '&lt;').replace(/&lt;(\/?)b>/g, '<$1b>'); box.appendChild(s); box.appendChild(document.createTextNode(' ')); });
+    }
+    form.addEventListener('input', sync); form.addEventListener('change', sync);
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault(); err.hidden = true;
+      var w = who();
+      if (w === 'one' && !$('dcEmail').value.trim()) return fail(new Error('Enter the customer\'s email, or choose "Anyone with the code".'));
+      if (!Number($('dcValue').value)) return fail(new Error('Enter the discount.'));
+      var ids = $('dcAll').checked ? [] : Array.prototype.map.call(form.querySelectorAll('#dcProducts input:checked'), function (c) { return c.value; });
+      if (!$('dcAll').checked && !ids.length) return fail(new Error('Choose at least one product, or tick "Every product".'));
+      var body = {
+        kind: $('dcKind').value, value: $('dcValue').value, applies_delivery: $('dcDelivery').checked,
+        starts_at: iso($('dcFrom').value), ends_at: iso($('dcUntil').value),
+        max_uses: $('dcUses').value, min_order: $('dcMin').value, product_ids: ids, note: $('dcNote').value,
+        once_per_customer: w === 'one' ? true : $('dcOnce').checked,
+        customer_email: w === 'one' ? $('dcEmail').value : '', customer_name: $('dcName').value,
+        send_email: w === 'one' && $('dcSend').checked,
+        count: w === 'anyone' ? $('dcCount').value : 1, code: w === 'anyone' ? $('dcOwn').value : ''
+      };
+      var b = $('dcCreate'); b.disabled = true;
+      call('/api/admin/discounts', 'POST', body).then(function (d) {
+        showDone(d); $('dcNew').open = false; form.reset(); $('dcFrom').value = local(new Date()); $('dcUntil').value = local(new Date(Date.now() + 30 * 864e5)); sync(); load();
+      }).catch(fail).then(function () { b.disabled = false; });
+    });
+
+    function showDone(d) {
+      var box = $('dcDone'); box.innerHTML = ''; box.hidden = false;
+      box.appendChild(el('b', null, d.codes.length > 1 ? d.codes.length + ' codes created' : 'Code created'));
+      var list = el('div', 'dc-codes'); d.codes.forEach(function (c) { list.appendChild(el('span', 'dc-code', c)); }); box.appendChild(list);
+      if (d.emailed) box.appendChild(el('p', 'dc-small', d.emailed.ok ? 'Sent to the customer by email.' : 'The email could not be sent (' + (d.emailed.error || 'error') + '). Use "Send by email" below to try again.'));
+      var acts = el('div', 'ff-actions');
+      var copy = el('button', 'ff-btn ff-btn--sm ff-btn--ghost', d.codes.length > 1 ? 'Copy all' : 'Copy code'); copy.type = 'button';
+      copy.onclick = function () { navigator.clipboard && navigator.clipboard.writeText(d.codes.join('\n')); copy.textContent = 'Copied'; };
+      acts.appendChild(copy);
+      if (d.batch) { var dl = el('button', 'ff-btn ff-btn--sm', 'Download spreadsheet (CSV)'); dl.type = 'button'; dl.onclick = function () { download(d.batch); }; acts.appendChild(dl); }
+      box.appendChild(acts);
+    }
+    function download(batch) {
+      MH.fetch('/api/admin/discounts/export?batch=' + encodeURIComponent(batch)).then(function (r) { return r.blob(); }).then(function (b) {
+        var a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'discount-codes.csv'; document.body.appendChild(a); a.click(); a.remove();
+      }).catch(fail);
+    }
+
+    function load() {
+      call('/api/admin/discounts').then(function (d) {
+        codes = d.codes || []; products = d.products || [];
+        var box = $('dcProducts');
+        if (!box.children.length) products.forEach(function (p) {
+          var l = el('label', 'dc-check'); var c = document.createElement('input'); c.type = 'checkbox'; c.value = p.id;
+          l.appendChild(c); l.appendChild(document.createTextNode(p.name)); box.appendChild(l);
+        });
+        render();
+      }).catch(function (e) { $('dcList').innerHTML = ''; var tr = el('tr'); var td = el('td', 'ff-muted', e.message); td.colSpan = 7; tr.appendChild(td); $('dcList').appendChild(tr); });
+    }
+
+    function render() {
+      var tb = $('dcList'); tb.innerHTML = '';
+      var q = $('dcSearch').value.trim().toLowerCase();
+      var rows = codes.filter(function (c) {
+        return (!filter || c.status === filter) && (!q || (c.code + ' ' + c.customer_email + ' ' + c.note + ' ' + c.batch).toLowerCase().indexOf(q) >= 0);
+      });
+      if (!rows.length) { var tr = el('tr'); var td = el('td', 'ff-muted', codes.length ? 'No codes match.' : 'No codes yet. Press "+ New code" to make one.'); td.colSpan = 7; tr.appendChild(td); tb.appendChild(tr); return; }
+      rows.forEach(function (c) {
+        var tr = el('tr', 'dc-row'); tr.tabIndex = 0;
+        tr.appendChild(el('td', null, c.code));
+        tr.appendChild(el('td', null, c.label));
+        tr.appendChild(el('td', null, c.customer_email || (c.batch ? 'Anyone (batch)' : 'Anyone')));
+        tr.appendChild(el('td', 'ff-nowrap', day(c.ends_at)));
+        tr.appendChild(el('td', 'ff-num', c.uses + (c.max_uses ? ' / ' + c.max_uses : '')));
+        tr.appendChild(el('td', 'ff-num', usd(c.sales)));
+        var st = el('td'); st.appendChild(el('span', 'ff-chip ff-chip--' + (CHIP[c.status] || 'muted'), c.status)); tr.appendChild(st);
+        function toggle() { openId = openId === c.id ? null : c.id; render(); }
+        tr.addEventListener('click', toggle);
+        tr.addEventListener('keydown', function (e) { if (e.key === 'Enter') toggle(); });
+        tb.appendChild(tr);
+        if (openId === c.id) tb.appendChild(detail(c));
+      });
+    }
+
+    function detail(c) {
+      var tr = el('tr', 'dc-detail'), td = el('td'); td.colSpan = 7; tr.appendChild(td);
+      var names = (c.product_ids || []).map(function (id) { var p = products.find(function (x) { return x.id === id; }); return p ? p.name : id; });
+      var info = [
+        'Valid from ' + day(c.starts_at) + ' until ' + day(c.ends_at) + '.',
+        (c.max_uses ? c.max_uses + ' use(s) allowed' : 'Unlimited uses') + (c.once_per_customer ? ', once per customer.' : '.'),
+        'Products: ' + (names.length ? names.join(', ') : 'every product') + '.',
+        Number(c.min_order) > 0 ? 'Minimum order ' + usd(c.min_order) + '.' : '',
+        'Discount given so far: ' + usd(c.discount_given) + (c.in_checkout ? ' · ' + c.in_checkout + ' customer(s) paying right now' : '') + '.',
+        c.note ? 'Note: ' + c.note : '', c.batch ? 'Batch: ' + c.batch : ''
+      ].filter(Boolean);
+      td.appendChild(el('p', 'dc-small', info.join(' ')));
+      if (c.redemptions.length) {
+        var t = el('table', 'ff-table'); var h = el('tr'); ['Used on', 'Customer', 'Order', 'Discount', 'Order total'].forEach(function (x) { h.appendChild(el('th', null, x)); });
+        var th = el('thead'); th.appendChild(h); t.appendChild(th); var bd = el('tbody');
+        c.redemptions.forEach(function (r) {
+          var row = el('tr'); row.appendChild(el('td', 'ff-nowrap', day(r.used_at))); row.appendChild(el('td', null, r.email));
+          var o = el('td'); var a = el('a', null, r.order_id); a.href = '/admin/fulfilment/orders/' + encodeURIComponent(r.order_id); o.appendChild(a); row.appendChild(o);
+          row.appendChild(el('td', 'ff-num', usd(r.discount_amount))); row.appendChild(el('td', 'ff-num', usd(r.order_total))); bd.appendChild(row);
+        });
+        t.appendChild(bd); td.appendChild(t);
+      }
+      var acts = el('div', 'dc-actions');
+      var mail = document.createElement('input'); mail.className = 'ff-input'; mail.type = 'email'; mail.placeholder = c.customer_email || 'customer@example.com'; mail.value = c.customer_email || ''; mail.style.maxWidth = '240px'; mail.setAttribute('aria-label', 'Email to send the code to');
+      var nm = document.createElement('input'); nm.className = 'ff-input'; nm.placeholder = 'Name (optional)'; nm.style.maxWidth = '160px'; nm.setAttribute('aria-label', 'Name for the email');
+      var send = el('button', 'ff-btn ff-btn--sm', 'Send by email'); send.type = 'button';
+      send.onclick = function () { send.disabled = true; call('/api/admin/discounts/' + c.id + '/send', 'POST', { email: mail.value, name: nm.value }).then(function () { send.textContent = 'Sent'; }).catch(fail).then(function () { send.disabled = false; }); };
+      if (c.status !== 'Used' && c.status !== 'Expired') { acts.appendChild(mail); acts.appendChild(nm); acts.appendChild(send); }
+      var tog = el('button', 'ff-btn ff-btn--sm ff-btn--ghost', c.active ? 'Disable' : 'Enable'); tog.type = 'button';
+      tog.onclick = function () { call('/api/admin/discounts/' + c.id, 'PATCH', { active: !c.active }).then(load).catch(fail); };
+      acts.appendChild(tog);
+      if (!c.uses) {
+        var del = el('button', 'ff-btn ff-btn--sm ff-btn--ghost ff-btn--danger', 'Delete'); del.type = 'button';
+        del.onclick = function () { if (del.dataset.armed !== '1') { del.dataset.armed = '1'; del.textContent = 'Click again to delete'; return; } call('/api/admin/discounts/' + c.id, 'DELETE').then(function () { openId = null; load(); }).catch(fail); };
+        acts.appendChild(del);
+      }
+      if (c.batch) { var dl = el('button', 'ff-btn ff-btn--sm ff-btn--ghost', 'Download this batch'); dl.type = 'button'; dl.onclick = function () { download(c.batch); }; acts.appendChild(dl); }
+      td.appendChild(acts);
+      return tr;
+    }
+
+    $('dcTabs').addEventListener('click', function (e) {
+      var t = e.target.closest('.dc-tab'); if (!t) return;
+      $('dcTabs').querySelectorAll('.dc-tab').forEach(function (x) { x.setAttribute('aria-selected', x === t ? 'true' : 'false'); });
+      filter = t.dataset.s; render();
+    });
+    $('dcSearch').addEventListener('input', render);
+    sync(); load();
+  });
+})();
+</script>
+{% endblock %}

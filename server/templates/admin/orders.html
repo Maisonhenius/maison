@@ -484,7 +484,8 @@
           if (!bold) l.style.color = '#888';
           li.appendChild(l);
           var v = document.createElement('span');
-          v.textContent = '$' + parseFloat(value || 0).toLocaleString('en-US');
+          var num = parseFloat(value || 0);
+          v.textContent = (num < 0 ? '\u2212$' : '$') + Math.abs(num).toLocaleString('en-US');
           li.appendChild(v);
           return li;
         }
@@ -494,7 +495,10 @@
         sep.style.marginTop = '0.5rem';
         sep.style.paddingTop = '0.5rem';
         ul.appendChild(sep);
+        var dAll = Number(order.discount_amount || 0), dDel = Number(order.discount_delivery || 0);
+        if (dAll - dDel > 0) ul.appendChild(totalLine('Discount' + (order.discount_code ? ' (' + order.discount_code + ')' : ''), -(dAll - dDel)));
         ul.appendChild(totalLine('Delivery', order.shipping));
+        if (dDel > 0) ul.appendChild(totalLine('Delivery discount', -dDel));
         ul.appendChild(totalLine('Total', order.total, true));
         /* Invoice breakdown (prices include taxes + duties) */
         (order.invoice_lines || []).forEach(function (l, idx) {

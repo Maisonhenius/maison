@@ -256,10 +256,23 @@
             <span class="success-order__label">Products</span>
             <span class="success-order__value">${{ "%.2f"|format((order.subtotal or 0)|float) }}</span>
           </div>
+          {% set d_all = (order.discount_amount or 0)|float %}{% set d_del = (order.discount_delivery or 0)|float %}
+          {% if d_all - d_del > 0 %}
+          <div class="success-order__row">
+            <span class="success-order__label">Discount{% if order.discount_code %} ({{ order.discount_code }}){% endif %}</span>
+            <span class="success-order__value">&minus;${{ "%.2f"|format(d_all - d_del) }}</span>
+          </div>
+          {% endif %}
           <div class="success-order__row">
             <span class="success-order__label">Delivery</span>
             <span class="success-order__value">${{ "%.2f"|format((order.shipping or 0)|float) }}</span>
           </div>
+          {% if d_del > 0 %}
+          <div class="success-order__row">
+            <span class="success-order__label">Delivery discount</span>
+            <span class="success-order__value">&minus;${{ "%.2f"|format(d_del) }}</span>
+          </div>
+          {% endif %}
           <div class="success-order__row success-order__row--total">
             <span class="success-order__label">Total paid</span>
             <span class="success-order__value">${{ "%.2f"|format((order.total or 0)|float) }}</span>

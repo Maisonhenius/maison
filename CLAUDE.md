@@ -130,6 +130,9 @@ profile, addresses, orders = await asyncio.gather(...)                      # pa
 | `/api/admin/messages/{id}` | PATCH/DELETE | Admin | `{read?, status?}` / delete |
 | `/api/admin/messages/mark-all-read`, `/{id}/spam`, `/{id}/not-spam` | POST | Admin | Spam = move + block sender (opt. `domain`); not-spam = back to Inbox + unblock |
 | `/api/admin/blocked-senders[/{id}]` | GET/POST/DELETE | Admin | Blocked addresses / `@domain`s |
+| `/api/checkout/quote` (with `code`) | POST | Bearer for codes | Applies a discount code → `discount`, `code_error` |
+| `/api/admin/discounts[/{id}]` | GET/POST/PATCH/DELETE | Admin | List (+uses/sales) / create one or a batch / disable / delete unused |
+| `/api/admin/discounts/{id}/send`, `/api/admin/discounts/export?batch=` | POST / GET | Admin | Email a code / CSV |
 | `/api/profile/addresses` | POST | Bearer | Create address |
 | `/api/profile/addresses/{id}` | PATCH/DELETE | Bearer | Update / delete address |
 | `/api/profile/addresses/{id}/default` | PATCH | Bearer | Set default address |
@@ -356,6 +359,13 @@ Three layers near the top of `server/app.py`:
 - `messages.status` inbox|spam|archived, `spam_reason`, `sender_ip`; table `blocked_senders` (value = `name@x.com` or `@x.com`). 018 applied 2026-11-29. Code still works without it (all Inbox; suspected spam dropped).
 - Contact form (`index.html`): hidden honeypot `website` + `t` (time shown); filled honeypot or <3 s = silent success, nothing saved. Rate limit 3 per 10 min per IP and per email (in-memory `_CONTACT_HITS`) → 429. `_spam_reason()` (≥3 links, link in name, only a link, `SPAM_PHRASES` whole words) or a blocked sender → saved as `spam`, sender still sees success, no alert. Genuine → Inbox + `send_new_message_alert` to `SUPPORT_EMAIL` (reply_to = sender).
 - Admin `/admin/messages`: tabs Inbox / Spam / Archived / Blocked senders; opening marks read; menu badge via `window.MHRefreshUnread()` (admin/layout.html); dashboard tile = unread Inbox. Whole-domain blocks refused for `COMMON_EMAIL_DOMAINS` (gmail etc.). Spam auto-deleted after `SPAM_KEEP_DAYS` (30). Tests: `server/tests/test_messages.py`.
+
+## Discount codes — migration 019, 2026-11-29
+
+- Tables `discount_codes` (code UPPERCASE, kind percent|fixed, value, applies_delivery, starts_at/ends_at, max_uses NULL=unlimited, once_per_customer, customer_email ''=anyone, min_order, product_ids [] = all, note, batch, active) + `discount_redemptions` (reserved|used|released, stripe_session_id, order_id, discount_amount, order_total). Orders: `discount_amount` (016), `discount_code`, `discount_label`, `discount_delivery`; `order_items.discount_amount` = line's share. 019 applied 2026-11-29.
+- Flow: checkout "Have a code?" → `/api/checkout/quote` with `code` (signed-in only; 8 wrong codes/10 min) → `_check_discount()` gives the reason in plain words. `_checkout_quote(..., disc)` takes the discount off FIRST (`_discount_amounts`: % or fixed; fixed spills onto delivery only if `applies_delivery`), then splits taxes/duties from the PAID amounts. `create-session` re-checks, expires the customer's older Stripe sessions for that code, then HOLDS it via SQL `reserve_discount()` (row lock; 35 min; returns ok:/used_up/already_used). Stripe: one-off coupon (`amount_off` = product discount, max_redemptions 1) + delivery shipping rate at the discounted fee; session `expires_at` 31 min. Payment (`_confirm_order` + fallback, via `q` metadata dc/dl/dp/dd) → `_mark_discount_used()`. Orders under $0.50 refused (Stripe can't take $0).
+- Invoice/thank-you/email/admin Orders show Items total, Discount, Delivery, Delivery discount (`_discount_rows`, Jinja global), then the made-up-of breakdown. Revenue = total paid; dashboard "Discounts Given" = sum of paid orders' `discount_amount`. Warehouse declared value = discounted `product_net`.
+- Admin `/admin/discounts` (menu "Discount codes"): personal code (+ branded `send_discount_code` email) or anyone/batch (≤500, CSV), list with status Active/Scheduled/Used/Expired/Disabled, uses, sales, redemptions; delete only if never used. Tests: `server/tests/test_discounts.py`.
 
 ## Stock / Inventory
 

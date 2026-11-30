@@ -58,3 +58,10 @@ the table is only created once, and an article whose web address already exists 
 - `server/journal_seed.py` is only the fallback / first content. After migration 013
   the database is the source of truth: edit articles in the admin, not in the file.
   If you change the seed file, regenerate the SQL with `python migrations/gen_013_seed.py`.
+
+## Sharing a story (2026-11-30, migration 020)
+
+- **Social kit** (editor, under the picture): five on-brand pictures drawn in the browser (Instagram 4:5, Story 9:16, Square, Pinterest 2:3, Link preview 1.91:1) + captions for Facebook, LinkedIn, X, Pinterest, TikTok and WhatsApp. Captions are suggested from the title/summary and saved with the story once edited ("Suggest again" resets them).
+- **Share this story** (editor, bottom): "Send a test to me", "Send to N subscribers" (once per story, live stories only), "Post now" to Instagram + Facebook (needs Admin → Social accounts connected once).
+- **Subscribers**: Admin → Subscribers. Only people who clicked the confirmation link receive stories. Every email has a one-click unsubscribe.
+- **Meta token**: Admin → Social accounts explains the four steps (Meta app, Graph API Explorer token with the six permissions, extend it, paste). If posting starts failing with "expired", paste a new token.

@@ -33,17 +33,41 @@ def _plain_text(html_body: str) -> str:
     return "\n".join(out).strip() + "\n"
 
 
-def _send(payload: dict, promotional: bool = False):
-    """Every email goes through here: adds the text version, a real reply-to address and,
-    for promotional mail, an unsubscribe header."""
+def _prepare(payload: dict, promotional: bool = False, unsubscribe_url: str = "") -> dict:
+    """Adds the text version, a real reply-to address and, for promotional mail, the
+    unsubscribe headers (one-click link when we have one: Gmail/Yahoo bulk-sender rule)."""
     payload = dict(payload)
     if payload.get("html") and not payload.get("text"):
         payload["text"] = _plain_text(payload["html"])
     payload.setdefault("reply_to", REPLY_TO)
-    if promotional:
-        payload["headers"] = {**payload.get("headers", {}),
-                              "List-Unsubscribe": f"<mailto:{REPLY_TO}?subject=unsubscribe>"}
-    return resend.Emails.send(payload)
+    if promotional or unsubscribe_url:
+        heads = {**payload.get("headers", {})}
+        if unsubscribe_url:
+            heads["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{REPLY_TO}?subject=unsubscribe>"
+            heads["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+        else:
+            heads["List-Unsubscribe"] = f"<mailto:{REPLY_TO}?subject=unsubscribe>"
+        payload["headers"] = heads
+    return payload
+
+
+def _send(payload: dict, promotional: bool = False, unsubscribe_url: str = ""):
+    """Every single email goes through here (see _prepare)."""
+    return resend.Emails.send(_prepare(payload, promotional, unsubscribe_url))
+
+
+def send_batch(payloads: list) -> list:
+    """Send many personal emails (already prepared with _prepare) 100 at a time.
+    Returns one result per email: True = accepted by Resend, or the error text."""
+    results = []
+    for i in range(0, len(payloads), 100):
+        chunk = payloads[i:i + 100]
+        try:
+            resend.Batch.send(chunk)
+            results.extend([True] * len(chunk))
+        except Exception as e:                      # one bad chunk must not stop the rest
+            results.extend([str(e)[:300]] * len(chunk))
+    return results
 
 
 # Full gold logo: crest + "Maison Henius" (PNG: some email apps don't show WebP).
@@ -53,17 +77,18 @@ LOGO_URL = "https://www.maisonhenius.com/static/assets/images/logotype-gold-emai
 COLLECTION_IMAGE_URL = "https://www.maisonhenius.com/static/assets/images/email-collection.jpg"
 
 
-def _image_row(url: str, alt: str) -> str:
+def _image_row(url: str, alt: str, link: str = "https://www.maisonhenius.com/shop") -> str:
     """Optional picture above the button (e.g. the collection in the gift email)."""
     if not url:
         return ""
     return (f'          <tr>\n            <td align="center" style="padding-bottom:32px;">\n'
-            f'              <a href="https://www.maisonhenius.com/shop" style="text-decoration:none;border:0;">'
-            f'<img src="{url}" width="400" alt="{html.escape(alt)}" style="display:block;width:100%;max-width:400px;height:auto;margin:0 auto;border:0;outline:none;"></a>\n'
+            f'              <a href="{html.escape(link)}" style="text-decoration:none;border:0;">'
+            f'<img src="{url}" width="400" alt="{html.escape(alt)}" style="display:block;width:100%;max-width:400px;height:auto;margin:0 auto;border:0;outline:none;color:#e9db90;font-family:Georgia,serif;font-style:italic;font-size:14px;"></a>\n'
             f'            </td>\n          </tr>\n')
 
 
-def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, footer_note: str, image_url: str = "", image_alt: str = "") -> str:
+def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, footer_note: str, image_url: str = "", image_alt: str = "",
+               image_link: str = "https://www.maisonhenius.com/shop") -> str:
     """Shared branded email shell. All 3 templates use this."""
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -97,7 +122,7 @@ def _base_html(headline: str, body_content: str, cta_text: str, cta_url: str, fo
               <p style="margin:0;font-family:'Montserrat',Helvetica,Arial,sans-serif;font-size:14px;font-weight:300;color:rgba(250,249,246,0.7);line-height:1.7;letter-spacing:0.02em;max-width:440px;">{body_content}</p>
             </td>
           </tr>
-{_image_row(image_url, image_alt)}          <!-- CTA Button -->
+{_image_row(image_url, image_alt, image_link)}          <!-- CTA Button -->
           <tr>
             <td align="center" style="padding-bottom:40px;">
               <a href="{cta_url}" style="display:inline-block;padding:14px 40px;background:#e9db90;color:#0a0a08;font-family:'Montserrat',Helvetica,Arial,sans-serif;font-size:12px;font-weight:400;letter-spacing:0.2em;text-transform:uppercase;text-decoration:none;border:1px solid #e9db90;">{cta_text}</a>
@@ -513,3 +538,54 @@ def send_order_confirmation(to_email: str, name: str, order: dict, lines: list, 
             footer_note="Keep this email as your record of the order. Questions? Reply through the contact form on our website.",
         ),
     })
+
+
+# ── Journal subscribers ───────────────────────────────────────────────────────
+
+def send_subscribe_confirm(to_email: str, confirm_link: str):
+    """Double opt-in: proves the address belongs to the person who asked."""
+    return _send({
+        "from": FROM_EMAIL,
+        "to": [to_email],
+        "subject": "Confirm Your Subscription",
+        "html": _base_html(
+            headline="One Last Step",
+            body_content="You asked to receive new stories from the Maison Henius Journal: places, memories "
+                         "and the making of our fragrances. Please confirm it was you.",
+            cta_text="Confirm My Subscription",
+            cta_url=confirm_link,
+            footer_note="If you didn\u2019t ask for this, ignore this email and you won\u2019t hear from us.",
+        ),
+    })
+
+
+def story_email(to_email: str, post: dict, read_url: str, unsubscribe_url: str, test: bool = False,
+                image_url: str = "", one_click_url: str = "") -> dict:
+    """One personal 'new story' email (prepared, ready for send_batch or _send).
+    `unsubscribe_url` = the visible link (a page with a button); `one_click_url` = the
+    List-Unsubscribe header target. `image_url` = the JPEG card made by the Social kit."""
+    title = post.get("title") or "A new story"
+    teaser = post.get("excerpt") or ""
+    image = image_url or post.get("hero_image") or ""
+    if image.startswith("/"):
+        image = "https://www.maisonhenius.com" + image
+    if image and not re.search(r"\.(jpe?g|png|gif)(\?|$)", image, re.I):
+        image = ""          # many email apps (Outlook, older Gmail) don't show WebP
+    footer = ('You receive this because you subscribed to the Maison Henius Journal. '
+              f'<a href="{html.escape(unsubscribe_url)}" style="color:rgba(250,249,246,0.5);text-decoration:underline;">Unsubscribe</a>')
+    payload = {
+        "from": FROM_EMAIL,
+        "to": [to_email],
+        "subject": ("[Test] " if test else "") + title,
+        "html": _base_html(
+            headline=html.escape(title),
+            body_content=html.escape(teaser),
+            cta_text="Read the Story",
+            cta_url=read_url,
+            footer_note=footer,
+            image_url=image,
+            image_alt=post.get("hero_alt") or title,
+            image_link=read_url,
+        ),
+    }
+    return _prepare(payload, promotional=True, unsubscribe_url=one_click_url or unsubscribe_url)

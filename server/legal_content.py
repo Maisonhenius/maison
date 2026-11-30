@@ -114,7 +114,7 @@ These Terms are governed by the laws of the United Arab Emirates as applied in t
 
 Maison Henius, operated by Marisal Goods wholesalers -FZE, Dubai, United Arab Emirates. Email: [support@maisonhenius.com](mailto:support@maisonhenius.com)."""
 
-PRIVACY_UPDATED = "Last updated 29 November 2026"
+PRIVACY_UPDATED = "Last updated 30 November 2026"
 
 PRIVACY_BODY = """This Privacy Policy explains what personal information Maison Henius collects when you visit www.maisonhenius.com (the "Site") or buy from us, why we use it, who we share it with and the choices you have.
 
@@ -127,6 +127,7 @@ The Site is operated by **Marisal Goods wholesalers -FZE**, trade licence no. 10
 - **Account:** your name, email address and password. Your password is stored only in an encrypted form by our account provider; we never see it.
 - **Orders:** your phone number, delivery address, delivery instructions, the products you buy, the amounts paid and your invoices.
 - **Messages:** what you write to us through the contact form or by email.
+- **Newsletter:** your email address (and name, if you give it), and when and where you agreed and confirmed.
 
 ### Payment information
 
@@ -173,6 +174,7 @@ Our providers may process information outside your country, including in the Uni
 - **Account information:** while your account is open. If you ask us to delete it, we delete it within 30 days, except what we must keep by law.
 - **Orders and invoices:** for as long as tax and accounting laws require (generally between five and seven years).
 - **Messages:** up to two years after we have answered.
+- **Newsletter:** until you unsubscribe; after that we keep only a note that you unsubscribed, so we never email you again.
 - **Security logs:** for a limited period, usually no more than one year.
 
 ## 6. Security

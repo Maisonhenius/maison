@@ -13,6 +13,7 @@ markup or scripts into the public page.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime, timezone
@@ -202,7 +203,10 @@ TEXT_FIELDS = (
     "title", "slug", "excerpt", "body", "category", "author", "hero_image", "hero_alt",
     "hero_caption", "seo_title", "meta_description", "focus_keyword", "secondary_keywords",
     "og_image", "social_caption", "cta_label", "cta_url", "tags", "related_products",
+    "social_captions",
 )
+# Platforms whose caption may be saved in `social_captions` (a JSON object as text).
+CAPTION_KEYS = {"facebook", "linkedin", "x", "pinterest_title", "pinterest", "tiktok", "whatsapp"}
 STATUSES = {"draft", "published"}
 
 
@@ -215,6 +219,15 @@ def validate_payload(body: dict, *, creating: bool):
             if isinstance(v, list):
                 v = ", ".join(str(i).strip() for i in v if str(i).strip())
             out[f] = (v or "").strip() if isinstance(v, str) else str(v or "").strip()
+    if out.get("social_captions"):
+        try:
+            caps = json.loads(out["social_captions"])
+        except ValueError:
+            caps = None
+        if (not isinstance(caps, dict) or len(out["social_captions"]) > 20000
+                or not set(caps) <= CAPTION_KEYS or not all(isinstance(v, str) for v in caps.values())):
+            return None, "Social captions are not valid"
+        out["social_captions"] = json.dumps({k: v for k, v in caps.items() if v.strip()}, ensure_ascii=False)
     if creating or "title" in out:
         if not out.get("title"):
             return None, "Title is required"

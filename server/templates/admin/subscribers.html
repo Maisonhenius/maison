@@ -1,0 +1,168 @@
+{% extends "admin/layout.html" %}
+{% block title %}Admin - Subscribers - Maison Henius{% endblock %}
+{% block nav_subscribers %}admin__nav-item--active{% endblock %}
+{% block heading %}Subscribers{% endblock %}
+
+{% block styles %}
+{% include "admin/_fulfilment_styles.html" %}
+<style>
+  .sb-help { font-size: 0.78rem; color: #6f6a5f; line-height: 1.7; margin: 0; }
+  .sb-help b { color: #1a1a1a; font-weight: 500; }
+  .sb-add { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) auto; gap: 0.6rem; align-items: end; }
+  .sb-email { font-weight: 500; color: #1a1a1a; word-break: break-all; }
+  .sb-actions { display: flex; gap: 0.4rem; justify-content: flex-end; flex-wrap: wrap; }
+  .sb-setup { background: #fbf1d6; color: #8a5f00; border-radius: 8px; padding: 0.9rem 1.1rem; font-size: 0.8rem; margin-bottom: 1rem; }
+  @media (max-width: 700px) {
+    .sb-add { grid-template-columns: 1fr; }
+    .sb-hide-sm { display: none; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<style>.ff-intro a { color: #7a6a20; text-decoration: none; border-bottom: 1px solid rgba(184,164,78,.5); }</style>
+<p class="ff-intro">People who asked to receive new Journal stories and news. Send a story from its page in <a href="/admin/journal">Journal Stories</a>.</p>
+
+<div class="sb-setup" id="sbSetup" hidden></div>
+
+<div class="ff-counters" id="sbCounters">
+  <button type="button" class="ff-counter" data-filter="subscribed" aria-pressed="true"><b data-n="subscribed">–</b><span>Subscribed</span></button>
+  <button type="button" class="ff-counter" data-filter="pending" aria-pressed="false"><b data-n="pending">–</b><span>Waiting to confirm</span></button>
+  <button type="button" class="ff-counter" data-filter="unsubscribed" aria-pressed="false"><b data-n="unsubscribed">–</b><span>Unsubscribed</span></button>
+  <button type="button" class="ff-counter" data-filter="" aria-pressed="false"><b data-n="all">–</b><span>Everyone</span></button>
+</div>
+
+<div class="ff-card">
+  <div class="ff-filters">
+    <input class="ff-input ff-filters__search" id="sbSearch" type="search" placeholder="Search by email or name" aria-label="Search subscribers">
+    <button type="button" class="ff-btn ff-btn--ghost" id="sbExport">Download list (CSV)</button>
+  </div>
+  <div class="ff-scroll">
+    <table class="ff-table">
+      <thead><tr><th>Email</th><th class="sb-hide-sm">Name</th><th>Status</th><th class="sb-hide-sm">From</th><th class="sb-hide-sm">Since</th><th></th></tr></thead>
+      <tbody id="sbRows"><tr><td colspan="6" class="ff-muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+  <p class="ff-error" id="sbErr" hidden></p>
+</div>
+
+<div class="ff-card">
+  <h3 class="ff-h3">Invite someone <small>They receive the confirmation email and are added only if they confirm.</small></h3>
+  <form class="sb-add" id="sbAdd">
+    <div class="ff-field"><label for="sbAddEmail">Email</label><input id="sbAddEmail" type="email" required autocomplete="off"></div>
+    <div class="ff-field"><label for="sbAddName">Name (optional)</label><input id="sbAddName" type="text" autocomplete="off"></div>
+    <button type="submit" class="ff-btn">Send invitation</button>
+  </form>
+  <p class="ff-ok" id="sbAddOk" hidden></p>
+</div>
+
+<div class="ff-card">
+  <h3 class="ff-h3">How the list works</h3>
+  <p class="sb-help"><b>Joining:</b> people subscribe on the Journal page, or tick "Send me new stories and news" when they create an account or pay. Everyone confirms by clicking a link in an email first (customers who already verified their email are added straight away).<br>
+  <b>Leaving:</b> every email has an Unsubscribe link, and Gmail and Yahoo show their own one-click Unsubscribe button. Unsubscribed people stay in the list (as proof of their choice) and are never emailed again.<br>
+  <b>Deleting:</b> use Delete only when someone asks for their data to be erased.</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  if (window._subscribersBound) return;
+  window._subscribersBound = true;
+  document.addEventListener('turbo:load', function () {
+    var rowsEl = document.getElementById('sbRows');
+    if (!rowsEl) return;
+    var all = [], filter = 'subscribed', q = '';
+    var err = document.getElementById('sbErr');
+    var LABEL = { subscribed: ['Subscribed', 'ok'], pending: ['Waiting to confirm', 'warn'], unsubscribed: ['Unsubscribed', 'muted'] };
+    var SOURCE = { journal: 'Journal page', signup: 'Account sign-up', checkout: 'Checkout', admin: 'Invited' };
+
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+    function day(iso) { return iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : ''; }
+    function fail(e) { err.textContent = (e && e.message) || 'Something went wrong. Please try again.'; err.hidden = false; }
+    function call(url, method, body) {
+      return MH.fetch(url, { method: method || 'GET', body: body ? JSON.stringify(body) : undefined })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not save. Please try again.'); return d; }); });
+    }
+    function btn(label, cls, fn) { var b = el('button', 'ff-btn ff-btn--sm ' + (cls || 'ff-btn--ghost'), label); b.type = 'button'; b.addEventListener('click', function () { fn(b); }); return b; }
+
+    function render() {
+      rowsEl.textContent = '';
+      var list = all.filter(function (s) {
+        return (!filter || s.status === filter) &&
+          (!q || (s.email + ' ' + (s.name || '')).toLowerCase().indexOf(q) !== -1);
+      });
+      if (!list.length) {
+        var tr = el('tr'), td = el('td', 'ff-muted', all.length ? 'No one matches.' : 'No subscribers yet. They will appear here as people sign up on the Journal.');
+        td.colSpan = 6; tr.appendChild(td); rowsEl.appendChild(tr); return;
+      }
+      list.forEach(function (s) {
+        var tr = el('tr');
+        tr.appendChild(el('td', 'sb-email', s.email));
+        tr.appendChild(el('td', 'sb-hide-sm', s.name || ''));
+        var st = el('td'), lab = LABEL[s.status] || [s.status, 'muted'];
+        st.appendChild(el('span', 'ff-chip ff-chip--' + lab[1], lab[0])); tr.appendChild(st);
+        tr.appendChild(el('td', 'sb-hide-sm ff-muted', SOURCE[s.source] || s.source || ''));
+        tr.appendChild(el('td', 'sb-hide-sm ff-nowrap ff-muted', day(s.confirmed_at || s.created_at)));
+        var act = el('td'), box = el('div', 'sb-actions');
+        if (s.status !== 'unsubscribed') {
+          box.appendChild(btn('Unsubscribe', 'ff-btn--ghost', function (b) {
+            if (!confirm('Stop emailing ' + s.email + '?')) return;
+            b.disabled = true;
+            call('/api/admin/subscribers/' + encodeURIComponent(s.id), 'PATCH', { status: 'unsubscribed' }).then(load).catch(function (e) { b.disabled = false; fail(e); });
+          }));
+        }
+        box.appendChild(btn('Delete', 'ff-btn--danger', function (b) {
+          if (!confirm('Erase ' + s.email + ' completely?\n\nOnly do this when the person asks for their data to be deleted. To stop emails, use Unsubscribe instead.')) return;
+          b.disabled = true;
+          call('/api/admin/subscribers/' + encodeURIComponent(s.id), 'DELETE').then(load).catch(function (e) { b.disabled = false; fail(e); });
+        }));
+        act.appendChild(box); tr.appendChild(act);
+        rowsEl.appendChild(tr);
+      });
+    }
+
+    function load() {
+      err.hidden = true;
+      call('/api/admin/subscribers').then(function (d) {
+        all = d.subscribers || [];
+        var setup = document.getElementById('sbSetup');
+        setup.hidden = d.ready !== false; setup.textContent = d.error || '';
+        var c = d.counts || {};
+        ['subscribed', 'pending', 'unsubscribed'].forEach(function (k) { document.querySelector('[data-n="' + k + '"]').textContent = c[k] || 0; });
+        document.querySelector('[data-n="all"]').textContent = all.length;
+        render();
+      }).catch(fail);
+    }
+
+    document.querySelectorAll('#sbCounters [data-filter]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        filter = b.dataset.filter;
+        document.querySelectorAll('#sbCounters [data-filter]').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+        render();
+      });
+    });
+    document.getElementById('sbSearch').addEventListener('input', function (e) { q = e.target.value.trim().toLowerCase(); render(); });
+    document.getElementById('sbExport').addEventListener('click', function () {
+      MH.fetch('/api/admin/subscribers/export').then(function (r) {
+        if (!r.ok) throw new Error('Could not download the list');
+        return r.blob();
+      }).then(function (blob) {
+        var a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+        a.download = 'maison-henius-subscribers.csv'; document.body.appendChild(a); a.click(); a.remove();
+      }).catch(fail);
+    });
+    document.getElementById('sbAdd').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var ok = document.getElementById('sbAddOk'), email = document.getElementById('sbAddEmail').value.trim();
+      ok.hidden = true;
+      call('/api/admin/subscribers', 'POST', { email: email, name: document.getElementById('sbAddName').value.trim() }).then(function (d) {
+        ok.textContent = d.status === 'subscribed' ? email + ' is already subscribed.' : 'Invitation sent to ' + email + '. They will appear as Subscribed once they confirm.';
+        ok.hidden = false; ev.target.reset(); load();
+      }).catch(fail);
+    });
+    load();
+  });
+})();
+</script>
+{% endblock %}

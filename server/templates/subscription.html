@@ -1,0 +1,75 @@
+{% extends "layout.html" %}
+{% block title %}{{ 'Confirm Your Subscription' if mode == 'confirm' else 'Unsubscribe' }} - Maison Henius{% endblock %}
+{% block meta %}<meta name="robots" content="noindex">{% endblock %}
+{% block nav_attrs %}style="position: fixed; background: rgba(10, 10, 8, 0.95); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);"{% endblock %}
+{% block content %}
+<style>
+  .subp { min-height: 70vh; min-height: 70dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 9rem 1.5rem 5rem; background: #faf9f6; color: #0a0a08; }
+  .subp__title { font-family: 'Cormorant Garamond', serif; font-style: italic; font-weight: 300; font-size: clamp(2.2rem, 5vw, 3.2rem); margin-bottom: 1rem; }
+  .subp__text { font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: 0.85rem; line-height: 1.8; max-width: 30rem; color: rgba(10, 10, 8, 0.65); }
+  .subp__email { font-weight: 400; color: #0a0a08; overflow-wrap: anywhere; }
+  .subp__btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; margin-top: 2rem; padding: 0 2.2rem; background: #e9db90; color: #0a0a08; border: 1px solid #e9db90; font-family: 'Montserrat', sans-serif; font-weight: 400; font-size: 0.65rem; letter-spacing: 0.2em; text-transform: uppercase; text-decoration: none; cursor: pointer; }
+  .subp__btn[disabled] { opacity: .6; cursor: default; }
+  .subp__btn--ghost { background: transparent; }
+  .subp__msg { margin-top: 1.2rem; font-family: 'Montserrat', sans-serif; font-size: 0.75rem; min-height: 1.2em; color: #8a3b2a; }
+  .subp a:not([class]) { color: #8a7520; text-decoration: none; border-bottom: 1px solid rgba(184,164,78,.5); }
+</style>
+<main class="subp" data-subscription-page>
+  {% if not valid %}
+  <h1 class="subp__title">This Link Is Not Valid</h1>
+  <p class="subp__text">The link may be incomplete. Please use the button in the most recent email from us, or write to <a href="mailto:support@maisonhenius.com">support@maisonhenius.com</a>.</p>
+  <a class="subp__btn" href="/journal">Visit the Journal</a>
+  {% elif mode == 'confirm' %}
+  <div data-step="ask">
+    <h1 class="subp__title">Confirm Your Subscription</h1>
+    <p class="subp__text">New stories from the Maison Henius Journal will be sent to <span class="subp__email">{{ email }}</span>. You can unsubscribe at any time with one click.</p>
+    <button type="button" class="subp__btn" data-act="confirm">Confirm</button>
+    <p class="subp__msg" role="status"></p>
+  </div>
+  <div data-step="done" hidden>
+    <h1 class="subp__title">Welcome to the Journal</h1>
+    <p class="subp__text">You're subscribed. The next story will find you at <span class="subp__email">{{ email }}</span>.</p>
+    <a class="subp__btn" href="/journal">Read the Journal</a>
+  </div>
+  {% else %}
+  <div data-step="ask">
+    <h1 class="subp__title">Unsubscribe</h1>
+    <p class="subp__text">Stop receiving stories and news from Maison Henius at <span class="subp__email">{{ email }}</span>? Emails about your orders are not affected.</p>
+    <button type="button" class="subp__btn" data-act="unsubscribe">Unsubscribe</button>
+    <p class="subp__msg" role="status"></p>
+  </div>
+  <div data-step="done" hidden>
+    <h1 class="subp__title">You're Unsubscribed</h1>
+    <p class="subp__text">We won't send you stories or news any more. The Journal is always open, whenever you'd like to return.</p>
+    <a class="subp__btn subp__btn--ghost" href="/journal">Visit the Journal</a>
+  </div>
+  {% endif %}
+</main>
+{% if valid %}
+<script>
+(function () {
+  // Nothing changes when this page merely opens (email scanners open every link):
+  // the person must press the button.
+  var root = document.querySelector('[data-subscription-page]');
+  if (!root) return;
+  var btn = root.querySelector('[data-act]');
+  if (!btn || btn.dataset.bound) return;
+  btn.dataset.bound = '1';
+  btn.addEventListener('click', function () {
+    var msg = root.querySelector('.subp__msg');
+    btn.disabled = true; msg.textContent = '';
+    fetch('/api/' + (btn.dataset.act === 'confirm' ? 'subscribe/confirm' : 'unsubscribe'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ e: {{ email | tojson }}, k: {{ key | tojson }} })
+    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (!res.ok) throw new Error(res.d.error || 'Something went wrong');
+        root.querySelector('[data-step="ask"]').hidden = true;
+        root.querySelector('[data-step="done"]').hidden = false;
+      })
+      .catch(function (e) { btn.disabled = false; msg.textContent = /[.!?]$/.test(e.message) ? e.message : e.message + '. Please try again.'; });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

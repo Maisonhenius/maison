@@ -813,6 +813,8 @@ async def auth_signup(request: Request):
     except Exception as e:
         print(f"[auth] profile row failed (non-fatal): {e}")
     await _send_verify_reminder(request, user, force=True, reminder=False)
+    if body.get("newsletter") is True:        # unticked by default; they confirm by email
+        _in_background(_subscribe_quietly(email, source="signup", name=full_name, ip=_client_ip(request)))
     try:
         result = await _to_thread(_anon_client().auth.sign_in_with_password, {"email": email, "password": password})
         return JSONResponse({"success": True, "access_token": result.session.access_token,
@@ -1500,6 +1502,11 @@ async def create_checkout_session(request: Request):
         except Exception as e:
             print(f"[create-session] Pre-create pending order failed (non-fatal): {e}")
 
+        if body.get("newsletter") is True:      # unticked by default; a verified email needs no confirmation
+            meta = getattr(user, "user_metadata", None) or {}
+            _in_background(_subscribe_quietly(str(user.email or customer.get("email") or ""), source="checkout",
+                                              name=str(customer.get("full_name") or ""), ip=_client_ip(request),
+                                              verified=bool(meta.get("email_verified_at"))))
         return JSONResponse({"url": session.url})
     except Exception as e:
         await _release_discount(redemption_id)
@@ -5311,6 +5318,17 @@ def _journal_db_error(e: Exception) -> JSONResponse:
     return JSONResponse({"error": msg}, status_code=400)
 
 
+async def _journal_write(make_query, data: dict):
+    """Insert/update an article. If the `social_captions` column is missing (migration 020
+    not run yet), save everything else rather than failing the whole save."""
+    try:
+        return await _db(make_query(data))
+    except Exception as e:
+        if "social_captions" in data and "social_captions" in str(e):
+            return await _db(make_query({k: v for k, v in data.items() if k != "social_captions"}))
+        raise
+
+
 @app.post("/api/admin/journal")
 async def admin_journal_create(request: Request):
     if not await get_admin_user(request):
@@ -5319,7 +5337,7 @@ async def admin_journal_create(request: Request):
     if error:
         return JSONResponse({"error": error}, status_code=400)
     try:
-        result = await _db(supabase.table("blog_posts").insert(data))
+        result = await _journal_write(lambda d: supabase.table("blog_posts").insert(d), data)
     except Exception as e:
         return _journal_db_error(e)
     return JSONResponse({"success": True, "post": (result.data or [None])[0]})
@@ -5338,7 +5356,7 @@ async def admin_journal_update(request: Request, post_id: str):
         return JSONResponse({"success": True})
     data["updated_at"] = datetime.now().astimezone().isoformat()  # no DB trigger (see migration 013)
     try:
-        result = await _db(supabase.table("blog_posts").update(data).eq("id", post_id))
+        result = await _journal_write(lambda d: supabase.table("blog_posts").update(d).eq("id", post_id), data)
     except Exception as e:
         return _journal_db_error(e)
     if not result.data:
@@ -5368,3 +5386,509 @@ async def admin_journal_preview(request: Request):
         "words": len(journal_lib.plain_text(body).split()),
         "reading_minutes": journal_lib.reading_minutes(body),
     })
+
+
+# ─── Journal subscribers + "Send to subscribers" (migration 020) ──────────────
+import subscribers as subs_lib
+
+_SUBS_NOT_READY = ("The subscriber list is not set up yet (database update 020). "
+                   "Ask the developer to run it, then try again.")
+
+
+def _subs_secret() -> str:
+    return os.environ.get("INVOICE_SECRET") or SUPABASE_SERVICE_ROLE_KEY or "maison"
+
+
+def _sub_links(email: str) -> dict:
+    s = _subs_secret()
+    return {
+        "confirm": subs_lib.link(SITE_URL, "/subscribe/confirm", s, email, "confirm"),
+        "unsubscribe": subs_lib.link(SITE_URL, "/unsubscribe", s, email, "unsub"),
+        "one_click": subs_lib.link(SITE_URL, "/api/unsubscribe/one-click", s, email, "unsub"),
+    }
+
+
+def _subs_missing(e: Exception) -> bool:
+    t = str(e)
+    return ("subscribers" in t or "newsletter_sends" in t) and ("does not exist" in t or "42P01" in t or "schema cache" in t)
+
+
+async def _subscribe(email: str, *, source: str, name: str = "", ip: str = "", verified: bool = False) -> str:
+    """Add (or re-add) someone who asked for stories and news. Returns the resulting status.
+    Unless the address is already proven (`verified`), the person must click the link in a
+    confirmation email first (double opt-in)."""
+    e = subs_lib.normalize_email(email)
+    if not e:
+        return ""
+    res = await _db(supabase.table("subscribers").select("*").eq("email", e).limit(1))
+    row = (res.data or [None])[0]
+    if row and row.get("status") == "subscribed":
+        return "subscribed"
+    status, send = subs_lib.plan(row, verified=verified)
+    now = _now_iso()
+    data = {"status": status, "updated_at": now, "source": source,
+            "consent_text": subs_lib.CONSENT.get(source, ""), "consent_ip": (ip or "")[:64]}
+    if name and not (row or {}).get("name"):
+        data["name"] = name.strip()[:120]
+    if status == "subscribed":
+        data.update(confirmed_at=now, unsubscribed_at=None)
+    if send:
+        data["confirm_sent_at"] = now
+    if row:
+        await _db(supabase.table("subscribers").update(data).eq("id", row["id"]))
+    else:
+        try:
+            await _db(supabase.table("subscribers").insert({"email": e, **data}))
+        except Exception as ex:
+            if "duplicate" not in str(ex):          # two requests at once: the other one won
+                raise
+            return "pending"
+    if send:
+        await _send_with_retry(email_service.send_subscribe_confirm, e, _sub_links(e)["confirm"])
+    return status
+
+
+async def _subscribe_quietly(email: str, **kw) -> None:
+    """For tick boxes at sign-up / checkout: never let the list break the main action."""
+    try:
+        await _subscribe(email, **kw)
+    except Exception as ex:
+        print(f"[subscribers] could not add {email}: {ex}")
+
+
+@app.post("/api/subscribe")
+async def subscribe(request: Request):
+    """Journal sign-up box. `website` is a hidden trap field; `t` the time the form was shown."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    email = subs_lib.normalize_email(body.get("email"))
+    if not email:
+        return JSONResponse({"error": "Please enter a valid email address."}, status_code=400)
+    if str(body.get("website") or "").strip():
+        return JSONResponse({"success": True, "status": "pending"})     # robot: pretend it worked
+    try:
+        if body.get("t") and (time.time() * 1000 - float(body["t"])) < 2000:
+            return JSONResponse({"success": True, "status": "pending"})
+    except (TypeError, ValueError):
+        pass
+    ip = _client_ip(request)
+    if _rate_limited("sub-ip:" + ip) or _rate_limited("sub:" + email):
+        return JSONResponse({"error": "Several requests in a short time. Please wait a few minutes and try again."},
+                            status_code=429)
+    try:
+        status = await _subscribe(email, source="journal", ip=ip, name=str(body.get("name") or ""))
+    except Exception as ex:
+        print(f"[subscribers] subscribe failed: {ex}")
+        return JSONResponse({"error": "We couldn't add you right now. Please try again later."}, status_code=500)
+    return JSONResponse({"success": True, "status": status})
+
+
+def _subscription_page(request: Request, mode: str, e: str, k: str):
+    purpose = "confirm" if mode == "confirm" else "unsub"
+    valid = subs_lib.check(_subs_secret(), e, purpose, k)
+    resp = templates.TemplateResponse(request=request, name="subscription.html", status_code=200 if valid else 400,
+                                      context={**get_context(), "mode": mode, "valid": valid,
+                                               "email": subs_lib.normalize_email(e), "key": k})
+    resp.headers["X-Robots-Tag"] = "noindex"
+    return resp
+
+
+@app.get("/subscribe/confirm", response_class=HTMLResponse)
+async def subscribe_confirm_page(request: Request, e: str = "", k: str = ""):
+    return _subscription_page(request, "confirm", e, k)
+
+
+@app.get("/unsubscribe", response_class=HTMLResponse)
+async def unsubscribe_page(request: Request, e: str = "", k: str = ""):
+    return _subscription_page(request, "unsubscribe", e, k)
+
+
+async def _set_subscription(email: str, status: str) -> bool:
+    e = subs_lib.normalize_email(email)
+    res = await _db(supabase.table("subscribers").select("id,status").eq("email", e).limit(1))
+    row = (res.data or [None])[0]
+    if not row:
+        return status == "unsubscribed"         # nothing to stop: the result the person wants
+    now = _now_iso()
+    data = {"status": status, "updated_at": now}
+    data.update({"confirmed_at": now, "unsubscribed_at": None} if status == "subscribed" else {"unsubscribed_at": now})
+    if row.get("status") != status:
+        await _db(supabase.table("subscribers").update(data).eq("id", row["id"]))
+    return True
+
+
+@app.post("/api/subscribe/confirm")
+async def subscribe_confirm(request: Request):
+    body = await request.json()
+    if not subs_lib.check(_subs_secret(), body.get("e"), "confirm", body.get("k")):
+        return JSONResponse({"error": "This link is not valid"}, status_code=400)
+    try:
+        ok = await _set_subscription(body.get("e"), "subscribed")
+    except Exception as ex:
+        print(f"[subscribers] confirm failed: {ex}")
+        ok = False
+    return JSONResponse({"success": True}) if ok else JSONResponse(
+        {"error": "We couldn't find this subscription. Please subscribe again on the Journal."}, status_code=404)
+
+
+@app.post("/api/unsubscribe")
+async def unsubscribe(request: Request):
+    body = await request.json()
+    if not subs_lib.check(_subs_secret(), body.get("e"), "unsub", body.get("k")):
+        return JSONResponse({"error": "This link is not valid"}, status_code=400)
+    try:
+        await _set_subscription(body.get("e"), "unsubscribed")
+    except Exception as ex:
+        print(f"[subscribers] unsubscribe failed: {ex}")
+        return JSONResponse({"error": "Something went wrong. Please write to support@maisonhenius.com"}, status_code=500)
+    return JSONResponse({"success": True})
+
+
+@app.post("/api/unsubscribe/one-click")
+async def unsubscribe_one_click(request: Request, e: str = "", k: str = ""):
+    """RFC 8058 one-click unsubscribe (the 'Unsubscribe' button Gmail and Yahoo show)."""
+    if not subs_lib.check(_subs_secret(), e, "unsub", k):
+        return JSONResponse({"error": "This link is not valid"}, status_code=400)
+    try:
+        await _set_subscription(e, "unsubscribed")
+    except Exception as ex:
+        print(f"[subscribers] one-click unsubscribe failed: {ex}")
+        return JSONResponse({"error": "Please try again"}, status_code=500)
+    return JSONResponse({"success": True})
+
+
+# Admin: the list
+@app.get("/admin/subscribers", response_class=HTMLResponse)
+async def admin_subscribers_page(request: Request):
+    return templates.TemplateResponse(request=request, name="admin/subscribers.html", context=get_context())
+
+
+async def _all_subscribers(status: str = "") -> list:
+    rows, start = [], 0
+    while True:
+        q = supabase.table("subscribers").select("*").order("created_at", desc=True).range(start, start + 999)
+        if status:
+            q = q.eq("status", status)
+        page = (await _db(q)).data or []
+        rows.extend(page)
+        if len(page) < 1000:
+            return rows
+        start += 1000
+
+
+@app.get("/api/admin/subscribers")
+async def admin_subscribers_list(request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        rows = await _all_subscribers()
+    except Exception as ex:
+        if _subs_missing(ex):
+            return JSONResponse({"subscribers": [], "counts": {}, "ready": False, "error": _SUBS_NOT_READY})
+        raise
+    counts = {s: sum(1 for r in rows if r.get("status") == s) for s in subs_lib.STATUSES}
+    return JSONResponse({"subscribers": rows, "counts": counts, "ready": True})
+
+
+@app.post("/api/admin/subscribers")
+async def admin_subscribers_add(request: Request):
+    """The owner adds someone: they still receive the confirmation email and must agree."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    email = subs_lib.normalize_email(body.get("email"))
+    if not email:
+        return JSONResponse({"error": "Please enter a valid email address"}, status_code=400)
+    try:
+        status = await _subscribe(email, source="admin", name=str(body.get("name") or ""))
+    except Exception as ex:
+        if _subs_missing(ex):
+            return JSONResponse({"error": _SUBS_NOT_READY}, status_code=503)
+        raise
+    return JSONResponse({"success": True, "status": status})
+
+
+@app.patch("/api/admin/subscribers/{sub_id}")
+async def admin_subscribers_update(request: Request, sub_id: str):
+    """Only 'unsubscribed' can be set by hand: subscribing needs the person's own confirmation."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    if body.get("status") != "unsubscribed":
+        return JSONResponse({"error": "Only unsubscribing can be done here"}, status_code=400)
+    now = _now_iso()
+    await _db(supabase.table("subscribers").update(
+        {"status": "unsubscribed", "unsubscribed_at": now, "updated_at": now}).eq("id", sub_id))
+    return JSONResponse({"success": True})
+
+
+@app.delete("/api/admin/subscribers/{sub_id}")
+async def admin_subscribers_delete(request: Request, sub_id: str):
+    """Erase a person completely (a request to delete their data)."""
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    await _db(supabase.table("subscribers").delete().eq("id", sub_id))
+    return JSONResponse({"success": True})
+
+
+@app.get("/api/admin/subscribers/export")
+async def admin_subscribers_export(request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    rows = await _all_subscribers()
+    return Response(subs_lib.csv_rows(rows), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="maison-henius-subscribers-{datetime.now():%Y-%m-%d}.csv"'})
+
+
+# Admin: send a Journal story
+def _newsletter_image(url: str) -> str:
+    """Only our own uploads / site files may be used as the email picture."""
+    url = (url or "").strip()
+    if url.startswith(SITE_URL + "/") or url.startswith((SUPABASE_URL or "https://x.supabase.co").rstrip("/") + "/storage/"):
+        return url
+    if url.startswith("/static/"):
+        return SITE_URL + url
+    return ""
+
+
+async def _post_by_id(post_id: str):
+    res = await _db(supabase.table("blog_posts").select("*").eq("id", post_id).limit(1))
+    return (res.data or [None])[0]
+
+
+@app.get("/api/admin/journal/{post_id}/newsletter")
+async def admin_newsletter_status(request: Request, post_id: str):
+    user = await get_admin_user(request)
+    if not user:
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        cnt = await _db(supabase.table("subscribers").select("id", count="exact").eq("status", "subscribed").limit(1))
+        sends = await _db(supabase.table("newsletter_sends").select("*").eq("post_id", post_id).order("created_at", desc=True).limit(20))
+    except Exception as ex:
+        if _subs_missing(ex):
+            return JSONResponse({"ready": False, "error": _SUBS_NOT_READY})
+        raise
+    rows = sends.data or []
+    return JSONResponse({"ready": True, "subscribers": cnt.count or 0, "sends": rows,
+                         "sent": any(r.get("kind") == "all" for r in rows),
+                         "admin_email": getattr(user, "email", "") or ""})
+
+
+@app.post("/api/admin/journal/{post_id}/newsletter")
+async def admin_newsletter_send(request: Request, post_id: str):
+    user = await get_admin_user(request)
+    if not user:
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    kind = "test" if body.get("kind") == "test" else "all"
+    post = await _post_by_id(post_id)
+    if not post:
+        return JSONResponse({"error": "Article not found"}, status_code=404)
+    if kind == "all" and not journal_lib.is_live(post):
+        return JSONResponse({"error": "Publish the story first: subscribers can only be sent a live story."}, status_code=400)
+    image = _newsletter_image(body.get("image_url"))
+    me = getattr(user, "email", "") or ""
+    read = subs_lib.read_url(SITE_URL, post["slug"])
+    try:
+        if kind == "test":
+            if not me:
+                return JSONResponse({"error": "Your admin account has no email address"}, status_code=400)
+            links = _sub_links(me)
+            msg = email_service.story_email(me, post, read, links["unsubscribe"], test=True, image_url=image,
+                                            one_click_url=links["one_click"])
+            await _to_thread(email_service.resend.Emails.send, msg)
+            await _db(supabase.table("newsletter_sends").insert({
+                "post_id": post_id, "kind": "test", "subject": msg["subject"], "recipients": 1, "sent": 1,
+                "status": "sent", "sent_by": me, "finished_at": _now_iso()}))
+            return JSONResponse({"success": True, "to": me})
+        recipients = await _all_subscribers("subscribed")
+        if not recipients:
+            return JSONResponse({"error": "There are no confirmed subscribers yet."}, status_code=400)
+        try:
+            ins = await _db(supabase.table("newsletter_sends").insert({
+                "post_id": post_id, "kind": "all", "subject": post["title"], "recipients": len(recipients),
+                "status": "sending", "sent_by": me}))
+        except Exception as ex:
+            if "duplicate" in str(ex) or "newsletter_sends_one_per_post" in str(ex):
+                return JSONResponse({"error": "This story has already been sent to subscribers."}, status_code=409)
+            raise
+    except Exception as ex:
+        if _subs_missing(ex):
+            return JSONResponse({"error": _SUBS_NOT_READY}, status_code=503)
+        print(f"[newsletter] send failed: {ex}")
+        return JSONResponse({"error": "The email could not be sent. Please try again."}, status_code=500)
+    send_id = ins.data[0]["id"]
+    _in_background(_send_newsletter(send_id, post, read, image, [r["email"] for r in recipients]))
+    return JSONResponse({"success": True, "recipients": len(recipients), "send_id": send_id})
+
+
+async def _send_newsletter(send_id: str, post: dict, read: str, image: str, emails: list) -> None:
+    """Background: one personal email per subscriber (own unsubscribe link), 100 per request."""
+    sent = failed = 0
+    error = ""
+    try:
+        payloads = []
+        for e in emails:
+            links = _sub_links(e)
+            msg = email_service.story_email(e, post, read, links["unsubscribe"], image_url=image,
+                                            one_click_url=links["one_click"])
+            payloads.append(msg)
+        results = await _to_thread(email_service.send_batch, payloads)
+        sent = sum(1 for r in results if r is True)
+        failed = len(results) - sent
+        error = next((r for r in results if r is not True), "") or ""
+    except Exception as ex:
+        failed, error = len(emails) - sent, str(ex)[:300]
+    try:
+        await _db(supabase.table("newsletter_sends").update({
+            "sent": sent, "failed": failed, "error": error, "finished_at": _now_iso(),
+            "status": "sent" if sent else "failed"}).eq("id", send_id))
+    except Exception as ex:
+        print(f"[newsletter] could not record result: {ex}")
+    print(f"[newsletter] '{post.get('title')}': {sent} sent, {failed} failed")
+
+
+# ─── Social accounts: post Journal stories to Instagram + Facebook (migration 020) ──
+import social as social_lib
+
+
+def _social_missing(e: Exception) -> bool:
+    t = str(e)
+    return ("social_accounts" in t or "social_posts" in t) and ("does not exist" in t or "42P01" in t or "schema cache" in t)
+
+
+async def _social_account():
+    res = await _db(supabase.table("social_accounts").select("*").eq("id", 1).limit(1))
+    row = (res.data or [None])[0]
+    return row if row and row.get("page_token") and row.get("ig_user_id") else None
+
+
+def _social_public(acct) -> dict:
+    """What the admin page may see: never the token."""
+    if not acct:
+        return {"connected": False}
+    return {"connected": True, "page_name": acct.get("page_name", ""), "page_id": acct.get("page_id", ""),
+            "ig_username": acct.get("ig_username", ""), "connected_at": acct.get("connected_at"),
+            "connected_by": acct.get("connected_by", "")}
+
+
+@app.get("/admin/social", response_class=HTMLResponse)
+async def admin_social_page(request: Request):
+    return templates.TemplateResponse(request=request, name="admin/social.html", context=get_context())
+
+
+@app.get("/api/admin/social")
+async def admin_social_status(request: Request, check: int = 0):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        acct = await _social_account()
+    except Exception as ex:
+        if _social_missing(ex):
+            return JSONResponse({"connected": False, "ready": False, "error": _SUBS_NOT_READY})
+        raise
+    out = {**_social_public(acct), "ready": True}
+    if acct and check:
+        try:
+            out.update(await _to_thread(social_lib.check, acct), working=True)
+        except social_lib.SocialError as ex:
+            out.update(working=False, problem=str(ex))
+    return JSONResponse(out)
+
+
+@app.post("/api/admin/social/connect")
+async def admin_social_connect(request: Request):
+    user = await get_admin_user(request)
+    if not user:
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    try:
+        found = await _to_thread(social_lib.connect, str(body.get("token") or ""))
+    except social_lib.SocialError as ex:
+        return JSONResponse({"error": str(ex)}, status_code=400)
+    row = {"id": 1, **found, "connected_by": getattr(user, "email", "") or "", "connected_at": _now_iso(),
+           "updated_at": _now_iso()}
+    try:
+        await _db(supabase.table("social_accounts").upsert(row))
+    except Exception as ex:
+        if _social_missing(ex):
+            return JSONResponse({"error": _SUBS_NOT_READY}, status_code=503)
+        raise
+    return JSONResponse({"success": True, **_social_public(row)})
+
+
+@app.delete("/api/admin/social")
+async def admin_social_disconnect(request: Request):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    await _db(supabase.table("social_accounts").delete().eq("id", 1))
+    return JSONResponse({"success": True})
+
+
+@app.get("/api/admin/journal/{post_id}/social")
+async def admin_social_history(request: Request, post_id: str):
+    if not await get_admin_user(request):
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    try:
+        acct = await _social_account()
+        res = await _db(supabase.table("social_posts").select("*").eq("post_id", post_id).order("created_at", desc=True).limit(20))
+    except Exception as ex:
+        if _social_missing(ex):
+            return JSONResponse({"ready": False, "connected": False, "posts": [], "error": _SUBS_NOT_READY})
+        raise
+    return JSONResponse({"ready": True, **_social_public(acct), "posts": res.data or []})
+
+
+@app.post("/api/admin/journal/{post_id}/social")
+async def admin_social_post(request: Request, post_id: str):
+    """Publish a live story: Instagram = the Social kit picture + caption; Facebook = a link post."""
+    user = await get_admin_user(request)
+    if not user:
+        return JSONResponse({"error": "Admin access required"}, status_code=401)
+    body = await request.json()
+    platforms = [p for p in (body.get("platforms") or []) if p in ("instagram", "facebook")]
+    if not platforms:
+        return JSONResponse({"error": "Choose Instagram, Facebook or both"}, status_code=400)
+    post = await _post_by_id(post_id)
+    if not post:
+        return JSONResponse({"error": "Article not found"}, status_code=404)
+    if not journal_lib.is_live(post):
+        return JSONResponse({"error": "Publish the story first: social posts link to the live story."}, status_code=400)
+    try:
+        acct = await _social_account()
+    except Exception as ex:
+        if _social_missing(ex):
+            return JSONResponse({"error": _SUBS_NOT_READY}, status_code=503)
+        raise
+    if not acct:
+        return JSONResponse({"error": "Connect Instagram and Facebook first, in Admin → Social accounts."}, status_code=400)
+
+    link = f"{SITE_URL}/journal/{post['slug']}?utm_source=" + "{src}&utm_medium=social&utm_campaign=" + quote(post["slug"])
+    image = _newsletter_image(body.get("image_url"))
+    who = getattr(user, "email", "") or ""
+    results = {}
+    for platform in platforms:
+        caption = str(body.get(f"caption_{platform}") or "").strip()
+        rec = {"post_id": post_id, "platform": platform, "caption": caption[:5000], "posted_by": who,
+               "image_url": image if platform == "instagram" else ""}
+        try:
+            if platform == "instagram":
+                if not image:
+                    raise social_lib.SocialError("The Instagram picture was not uploaded. Please try again.")
+                out = await _to_thread(social_lib.post_instagram, acct, image, caption or post["title"])
+            else:
+                out = await _to_thread(social_lib.post_facebook, acct, caption or post["title"],
+                                       link.replace("{src}", "facebook"))
+            rec.update(status="posted", external_id=out["id"], permalink=out.get("permalink", ""))
+            results[platform] = {"ok": True, "permalink": rec["permalink"]}
+        except social_lib.SocialError as ex:
+            rec.update(status="failed", error=str(ex)[:500])
+            results[platform] = {"ok": False, "error": str(ex)}
+        try:
+            await _db(supabase.table("social_posts").insert(rec))
+        except Exception as ex:
+            print(f"[social] could not record {platform} post: {ex}")
+    ok = all(r["ok"] for r in results.values())
+    return JSONResponse({"success": ok, "results": results}, status_code=200 if ok else 207)

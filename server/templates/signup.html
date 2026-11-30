@@ -144,6 +144,30 @@
       cursor: not-allowed;
     }
 
+    /* ── Stories and news (optional, unticked) ── */
+    .auth__optin {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.7rem;
+      min-height: 44px;
+      padding: 0.6rem 0 0.2rem;
+      font-weight: 300;
+      font-size: 0.7rem;
+      line-height: 1.6;
+      color: rgba(245, 240, 232, 0.6);
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .auth__optin input {
+      flex: 0 0 auto;
+      width: 18px;
+      height: 18px;
+      margin: 0.1rem 0 0;
+      accent-color: #e9db90;
+      cursor: pointer;
+    }
+
     /* ── Terms agreement ── */
     .auth__agree {
       font-weight: 300;
@@ -237,6 +261,7 @@
       <input class="auth__input" type="email" name="email" placeholder="Email address" required autocomplete="email">
       <input class="auth__input" type="password" name="password" placeholder="Password" required autocomplete="new-password">
       <input class="auth__input" type="password" name="confirm_password" placeholder="Confirm password" required autocomplete="new-password">
+      <label class="auth__optin"><input type="checkbox" name="newsletter" value="1"> <span>Send me new stories and news from Maison Henius. Unsubscribe at any time.</span></label>
       <button type="submit" class="auth__btn" id="signupBtn">Create Account</button>
       <p class="auth__agree">By creating an account, you agree to our <a href="/terms" target="_blank">Terms &amp; Conditions</a> and <a href="/privacy" target="_blank">Privacy Policy</a>.</p>
     </form>
@@ -286,7 +311,8 @@
           var res = await fetch('/api/auth/signup', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({email: email, password: password, full_name: full_name, redirect: redirectTo})
+            body: JSON.stringify({email: email, password: password, full_name: full_name, redirect: redirectTo,
+                                  newsletter: !!(form.querySelector('[name="newsletter"]') || {}).checked})
           });
           var data = await res.json();
 

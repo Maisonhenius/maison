@@ -1,0 +1,114 @@
+{% extends "admin/layout.html" %}
+{% block title %}Admin - Social accounts - Maison Henius{% endblock %}
+{% block nav_social %}admin__nav-item--active{% endblock %}
+{% block heading %}Social accounts{% endblock %}
+
+{% block styles %}
+{% include "admin/_fulfilment_styles.html" %}
+<style>
+  .sc-status { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+  .sc-dot { width: 12px; height: 12px; border-radius: 50%; background: #ccc; flex: 0 0 auto; }
+  .sc-dot--on { background: #3f7d4e; }
+  .sc-dot--bad { background: #b23b2a; }
+  .sc-status b { font-weight: 500; color: #1a1a1a; }
+  .sc-steps { margin: 0; padding-left: 1.3rem; font-size: 0.8rem; line-height: 1.75; color: #444; }
+  .sc-steps li { margin-bottom: 0.7rem; }
+  .sc-steps code { background: #f6f4ef; border: 1px solid #ebe6da; border-radius: 4px; padding: 0 0.3rem; font-size: 0.74rem; white-space: nowrap; }
+  .sc-steps a { color: #7a6a20; }
+  .sc-perms { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.4rem 0 0.2rem; }
+  .sc-token { font-family: ui-monospace, Menlo, monospace; font-size: 0.72rem; min-height: 90px; resize: vertical; }
+  .sc-note { font-size: 0.74rem; color: #6f6a5f; line-height: 1.7; margin: 0.6rem 0 0; }
+  .sc-setup { background: #fbf1d6; color: #8a5f00; border-radius: 8px; padding: 0.9rem 1.1rem; font-size: 0.8rem; margin-bottom: 1rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+<p class="ff-intro">Connect the brand's Instagram and Facebook Page once. Then every Journal story gets a "Post to Instagram &amp; Facebook" button (in Journal Stories → the story → Share this story).</p>
+<div class="sc-setup" id="scSetup" hidden></div>
+
+<div class="ff-card">
+  <h3 class="ff-h3">Connection</h3>
+  <div class="sc-status">
+    <span class="sc-dot" id="scDot"></span>
+    <div id="scText" class="ff-muted">Checking…</div>
+  </div>
+  <div class="ff-actions" id="scActions" hidden>
+    <button type="button" class="ff-btn ff-btn--ghost ff-btn--sm" id="scCheck">Test the connection</button>
+    <button type="button" class="ff-btn ff-btn--danger ff-btn--sm" id="scDisconnect">Disconnect</button>
+  </div>
+  <p class="ff-error" id="scErr" hidden></p>
+</div>
+
+<div class="ff-card" id="scConnectCard">
+  <h3 class="ff-h3"><span id="scConnectTitle">Connect Instagram &amp; Facebook</span> <small>About 10 minutes, once. Do it on a computer.</small></h3>
+  <ol class="sc-steps">
+    <li><b>Create the app.</b> Go to <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">developers.facebook.com/apps</a> and sign in with the Facebook account that manages the Maison Henius Page. If asked, register as a developer (free). Click <b>Create app</b>, name it <code>Maison Henius Website</code>, and when asked what it is for, choose the option for <b>managing a Page or Instagram</b> (or <b>Other</b>, then <b>Business</b>). Finish with <b>Create app</b>. It stays private to you: no review by Meta is needed.</li>
+    <li><b>Get a key.</b> Open the <a href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener">Graph API Explorer</a>. On the right: <b>Meta App</b> = <code>Maison Henius Website</code>; <b>User or Page</b> = <code>Get User Access Token</code>. Under <b>Permissions</b>, add these six:
+      <div class="sc-perms"><span class="ff-chip ff-chip--muted">pages_show_list</span><span class="ff-chip ff-chip--muted">pages_read_engagement</span><span class="ff-chip ff-chip--muted">pages_manage_posts</span><span class="ff-chip ff-chip--muted">instagram_basic</span><span class="ff-chip ff-chip--muted">instagram_content_publish</span><span class="ff-chip ff-chip--muted">business_management</span></div>
+      Click <b>Generate Access Token</b>. In the window that opens, continue as yourself, tick the <b>Maison Henius</b> Page and <b>@maisonhenius</b> when asked, and allow everything.</li>
+    <li><b>Make it last.</b> Click the small <b>ⓘ</b> next to the long code, then <b>Open in Access Token Tool</b>. At the bottom of that page click <b>Extend Access Token</b> (enter your Facebook password if asked) and copy the new long code it shows.</li>
+    <li><b>Paste it here</b> and click <b>Connect</b>. The website then uses a Page key that doesn't expire, so you won't need to do this again unless you change the Facebook password, remove the app, or lose access to the Page.</li>
+  </ol>
+  <div class="ff-field" style="margin-top:.6rem">
+    <label for="scToken">Paste the long code (access token)</label>
+    <textarea id="scToken" class="sc-token" spellcheck="false" autocomplete="off" placeholder="EAAG…"></textarea>
+  </div>
+  <div class="ff-actions"><button type="button" class="ff-btn" id="scConnect">Connect</button></div>
+  <p class="sc-note">The code is checked with Facebook, then kept only on the server. It is never shown again here, and it can only post to the Maison Henius Page and Instagram. To cut access at any time: Disconnect above, or remove the app in Facebook → Settings → Business integrations.</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  if (window._socialBound) return;
+  window._socialBound = true;
+  document.addEventListener('turbo:load', function () {
+    var text = document.getElementById('scText');
+    if (!text) return;
+    var err = document.getElementById('scErr');
+    function call(url, method, body) {
+      return MH.fetch(url, { method: method || 'GET', body: body ? JSON.stringify(body) : undefined })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Something went wrong. Please try again.'); return d; }); });
+    }
+    function day(iso) { return iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : ''; }
+    function show(d) {
+      var dot = document.getElementById('scDot');
+      document.getElementById('scSetup').hidden = d.ready !== false;
+      document.getElementById('scSetup').textContent = d.error || '';
+      document.getElementById('scActions').hidden = !d.connected;
+      document.getElementById('scConnectTitle').textContent = d.connected ? 'Reconnect (only if posting stops working)' : 'Connect Instagram & Facebook';
+      text.textContent = '';
+      if (!d.connected) { dot.className = 'sc-dot'; text.textContent = 'Not connected yet. Follow the steps below.'; return; }
+      dot.className = 'sc-dot ' + (d.working === false ? 'sc-dot--bad' : 'sc-dot--on');
+      var b = document.createElement('b'); b.textContent = '@' + (d.ig_username || 'instagram') + ' and the Page “' + (d.page_name || '') + '”';
+      text.appendChild(document.createTextNode('Connected: ')); text.appendChild(b);
+      text.appendChild(document.createElement('br'));
+      var s = document.createElement('span'); s.className = 'ff-muted';
+      s.textContent = d.working === false ? d.problem : ('Since ' + day(d.connected_at) + (d.working ? ' · tested just now, working ✓' : ''));
+      text.appendChild(s);
+    }
+    function load(check) {
+      err.hidden = true;
+      return call('/api/admin/social' + (check ? '?check=1' : '')).then(show).catch(function (e) { err.textContent = e.message; err.hidden = false; });
+    }
+    document.getElementById('scConnect').addEventListener('click', function () {
+      var b = this, token = document.getElementById('scToken').value.trim();
+      if (!token) { err.textContent = 'Paste the long code first.'; err.hidden = false; return; }
+      b.disabled = true; b.textContent = 'Connecting…'; err.hidden = true;
+      call('/api/admin/social/connect', 'POST', { token: token }).then(function () {
+        document.getElementById('scToken').value = '';
+        return load(true);
+      }).catch(function (e) { err.textContent = e.message; err.hidden = false; })
+        .then(function () { b.disabled = false; b.textContent = 'Connect'; });
+    });
+    document.getElementById('scCheck').addEventListener('click', function () { load(true); });
+    document.getElementById('scDisconnect').addEventListener('click', function () {
+      if (!confirm('Disconnect Instagram and Facebook? Posting from the Journal will stop until you connect again.')) return;
+      call('/api/admin/social', 'DELETE').then(function () { load(false); }).catch(function (e) { err.textContent = e.message; err.hidden = false; });
+    });
+    load(true);
+  });
+})();
+</script>
+{% endblock %}

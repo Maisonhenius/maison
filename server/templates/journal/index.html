@@ -161,6 +161,9 @@
     font-family: 'Cormorant Garamond', serif; font-weight: 300; font-style: italic;
     font-size: clamp(1.9rem, 3.4vw, 2.8rem); margin: 1rem 0 .9rem; color: #f5f0e8;
   }
+  .subscribe-trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+  .journal-subscribe .subscribe-consent { font-size: .68rem; color: rgba(245,240,232,.4); margin: .8rem auto 0; }
+  .journal-subscribe .subscribe-consent a { color: rgba(233,219,144,.7); }
   .journal-subscribe p { font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: .9rem; line-height: 1.85; color: rgba(245,240,232,.7); max-width: 30rem; margin: 0 auto 2rem; }
   .subscribe-form { display: flex; gap: .8rem; justify-content: center; flex-wrap: wrap; max-width: 520px; margin: 0 auto; }
   .subscribe-form input {
@@ -172,7 +175,7 @@
   .subscribe-form input:focus { outline: none; border-color: rgba(233,219,144,.55); }
   .subscribe-form button { font-family: 'Montserrat', sans-serif; font-weight: 500; font-size: .7rem; letter-spacing: .2em; text-transform: uppercase; color: #0a0a08; background: #e9db90; border: 0; padding: .8rem 2rem; cursor: pointer; min-height: 48px; transition: background .3s; }
   .subscribe-form button:hover { background: #d4c87a; }
-  .subscribe-note { margin-top: 1rem; font-family: 'Montserrat', sans-serif; font-size: .75rem; color: #e9db90; min-height: 1.2em; }
+  .journal-subscribe .subscribe-note { margin: 1rem auto 0; max-width: 34rem; text-wrap: balance; font-family: 'Montserrat', sans-serif; font-size: .75rem; color: #e9db90; min-height: 1.2em; }
   .journal-follow { margin-top: 2.4rem; display: flex; gap: 2rem; justify-content: center; }
   .journal-follow a { font-family: 'Montserrat', sans-serif; font-size: .66rem; letter-spacing: .25em; text-transform: uppercase; color: rgba(245,240,232,.6); text-decoration: none; padding: .8rem 0; transition: color .3s; }
   .journal-follow a:hover { color: #e9db90; }
@@ -269,9 +272,11 @@
     <form class="subscribe-form" id="journalSubscribe">
       <label class="sr-only" for="subscribeEmail">Email address</label>
       <input id="subscribeEmail" type="email" name="email" placeholder="Your email address" required autocomplete="email">
+      <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="subscribe-trap">
       <button type="submit">Subscribe</button>
     </form>
     <p class="subscribe-note" id="subscribeNote" role="status"></p>
+    <p class="subscribe-consent">We'll email you to confirm. Unsubscribe at any time. <a href="/privacy">Privacy Policy</a></p>
     {% set _social = footer_social() | selectattr('visible') | selectattr('url') | list %}
     {% if _social %}
     <div class="journal-follow">
@@ -350,22 +355,26 @@
       edge();
     }
 
-    // Subscribe: saved as a message in Admin -> Messages.
+    // Subscribe: Admin -> Subscribers. The person confirms through an email (double opt-in).
     var form = document.getElementById('journalSubscribe');
     var note = document.getElementById('subscribeNote');
+    var shownAt = Date.now();
     form.addEventListener('submit', function(ev) {
       ev.preventDefault();
       var email = form.email.value.trim();
       if (!email) return;
-      var fd = new FormData();
-      fd.append('name', 'Journal subscriber');
-      fd.append('email', email);
-      fd.append('message', 'Please send me new stories from the Maison Henius Journal.');
       note.textContent = 'One moment…';
-      fetch('/api/messages', { method: 'POST', body: fd }).then(function(r) {
-        note.textContent = r.ok ? 'Thank you. The next story will find you.' : 'Something went wrong. Please try again.';
-        if (r.ok) form.reset();
-      }).catch(function() { note.textContent = 'Something went wrong. Please try again.'; });
+      fetch('/api/subscribe', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email, website: form.website.value, t: shownAt })
+      }).then(function(r) { return r.json().then(function(d) { return { ok: r.ok, d: d }; }); })
+        .then(function(res) {
+          if (!res.ok) { note.textContent = res.d.error || 'Something went wrong. Please try again.'; return; }
+          note.textContent = res.d.status === 'subscribed'
+            ? 'You are already subscribed. The next story will find you.'
+            : 'Almost there: please check your inbox and confirm your subscription.';
+          form.reset();
+        }).catch(function() { note.textContent = 'Something went wrong. Please try again.'; });
     });
   }
   document.addEventListener('turbo:load', init);

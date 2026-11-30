@@ -172,6 +172,8 @@
   /* ===========================================
      ORDER SUMMARY (right column)
      =========================================== */
+  .checkout-optin { display: flex; align-items: flex-start; gap: 0.7rem; min-height: 44px; margin: 1.2rem 0 0.2rem; font-family: 'Montserrat', sans-serif; font-weight: 300; font-size: 0.72rem; line-height: 1.6; color: rgba(10, 10, 8, 0.65); cursor: pointer; }
+  .checkout-optin input { flex: 0 0 auto; width: 18px; height: 18px; margin: 0.15rem 0 0; accent-color: #b8a44e; cursor: pointer; }
   .order-summary {
     background: rgba(10, 10, 8, 0.02);
     border: 1px solid rgba(10, 10, 8, 0.06);
@@ -617,6 +619,7 @@
               </div>
               <p class="order-summary__code-msg" id="codeMsg" role="status" aria-live="polite" hidden></p>
             </div>
+            <label class="checkout-optin"><input type="checkbox" name="newsletter" value="1"> <span>Send me new stories and news from Maison Henius. Unsubscribe at any time.</span></label>
             <button type="submit" class="checkout-form__submit">Continue to Payment</button>
           </div>
         </div>
@@ -994,7 +997,8 @@
           },
           instructions: (formEl.querySelector('[name="instructions"]') || {}).value || ''
         },
-        code: appliedCode
+        code: appliedCode,
+        newsletter: !!(formEl.querySelector('[name="newsletter"]') || {}).checked
       };
 
       fetch('/api/checkout/create-session', {

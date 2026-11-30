@@ -4,8 +4,10 @@
 {% block heading %}{{ 'New article' if mode == 'create' else 'Edit article' }}{% endblock %}
 
 {% block styles %}
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,300&family=Montserrat:wght@500&display=swap">
 <style>
   .jf { max-width: 960px; padding-bottom: 6rem; }
+  @media (max-width: 600px) { .jf { padding-bottom: 9rem; } }
   .jf-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.2rem; gap: 1rem; flex-wrap: wrap; }
   .jf-top a { font-size: .78rem; color: #888; text-decoration: none; letter-spacing: .08em; }
   .jf-top a:hover { color: #b8a44e; }
@@ -111,6 +113,38 @@
   .social-card__title { font-size: .95rem; font-weight: 600; color: #111; margin: .2rem 0; }
   .social-card__desc { font-size: .8rem; color: #666; }
   .tips { margin: 0; padding-left: 1.1rem; }
+  /* Share */
+  .share-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
+  .share-box { border: 1px solid #ebe6da; border-radius: 8px; padding: 1rem 1.1rem; background: #fdfcf9; }
+  .share-box__title { margin: 0 0 .4rem; font-size: .74rem; letter-spacing: .1em; text-transform: uppercase; font-weight: 500; color: #333; }
+  .share-box__text { font-size: .78rem; color: #6f6a5f; line-height: 1.65; margin: 0 0 .8rem; }
+  .share-box__checks { display: grid; gap: .35rem; margin-bottom: .8rem; font-size: .8rem; }
+  .share-box__checks label { display: flex; align-items: baseline; gap: .45rem; cursor: pointer; flex-wrap: wrap; }
+  .share-box__btns { display: flex; gap: .5rem; flex-wrap: wrap; }
+  .share-box__msg { font-size: .76rem; margin: .6rem 0 0; min-height: 1em; }
+  .share-box__msg.ok { color: #3f7d4e; } .share-box__msg.err { color: #b23b2a; }
+  .share-log { list-style: none; margin: .7rem 0 0; padding: 0; font-size: .72rem; color: #6f6a5f; line-height: 1.7; }
+  .share-log a { color: #7a6a20; }
+  @media (max-width: 700px) { .share-grid { grid-template-columns: 1fr; } }
+  /* Social kit */
+  .kit { margin-top: 1.6rem; padding-top: 1.4rem; border-top: 1px solid #eee; }
+  .kit__head { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap; margin-bottom: .4rem; }
+  .kit__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1.2rem 1rem; margin-top: .8rem; align-items: start; }
+  .kit-card { display: flex; flex-direction: column; gap: .45rem; }
+  .kit-card--wide { grid-column: span 2; }
+  .kit-card__frame { background: #0a0a08; border-radius: 6px; overflow: hidden; box-shadow: 0 6px 18px rgba(30,20,0,.12); }
+  .kit-card__frame canvas { display: block; width: 100%; height: auto; }
+  .kit-card__meta { font-size: .7rem; color: #777; line-height: 1.5; }
+  .kit-card__meta b { color: #222; font-weight: 500; }
+  .kit-card__use { display: block; color: #9a9587; }
+  .kit-card__btns { display: flex; gap: .4rem; flex-wrap: wrap; }
+  .caps { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem 1.2rem; margin-top: .8rem; }
+  .cap textarea { width: 100%; min-height: 2.6rem; overflow: hidden; font: inherit; font-size: .8rem; line-height: 1.55; border: 1px solid #ddd; border-radius: 6px; padding: .55rem .7rem; resize: vertical; box-sizing: border-box; }
+  .cap__head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: .3rem; }
+  .cap__head label { font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: #555; font-weight: 500; }
+  .cap__foot { display: flex; justify-content: space-between; gap: .5rem; align-items: center; margin-top: .3rem; flex-wrap: wrap; }
+  .cap__btns { display: flex; gap: .4rem; }
+  @media (max-width: 700px) { .caps { grid-template-columns: 1fr; } .kit-card--wide { grid-column: 1 / -1; } }
   .tips li { font-size: .8rem; color: #555; line-height: 1.7; margin-bottom: .35rem; }
   .tips b { font-weight: 500; color: #222; }
 
@@ -138,8 +172,8 @@
   @media (max-width: 600px) {
     /* Phone: status on one short line, the buttons share one row. */
     .bar { gap: .4rem; padding: .5rem .7rem; }
-    .bar__status { width: 100%; margin: 0; font-size: .72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bar .btn { flex: 1 1 0; padding: .5rem .4rem; font-size: .62rem; letter-spacing: .06em; }
+    .bar__status { width: 100%; margin: 0; padding: 0 .2rem; font-size: .72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bar .btn { flex: 1 1 0; padding: .5rem .4rem; font-size: .62rem; letter-spacing: .06em; white-space: normal; line-height: 1.3; min-height: 44px; }
   }
 </style>
 {% endblock %}
@@ -149,7 +183,7 @@
   <div class="jf-top">
     <a href="/admin/journal">&larr; All articles</a>
     <nav class="jf-jump" aria-label="Sections">
-      <a href="#s-article">Article</a><a href="#s-picture">Picture</a><a href="#s-details">Details</a><a href="#s-seo">SEO</a><a href="#s-social">Social media</a>
+      <a href="#s-article">Article</a><a href="#s-picture">Picture</a><a href="#s-details">Details</a><a href="#s-seo">SEO</a><a href="#s-social">Social media</a><a href="#s-share">Share</a>
     </nav>
   </div>
 
@@ -371,6 +405,23 @@
           <span class="hint" id="copyNote"></span>
         </div>
       </div>
+      <div class="kit">
+        <div class="kit__head">
+          <span class="lbl">Social kit: pictures for each platform</span>
+          <button type="button" class="btn btn--ghost btn--small" id="kitRedraw">Redraw</button>
+        </div>
+        <span class="hint">Made from the main picture and the title, in each platform's size. Download and post, or use the link preview as the share picture.</span>
+        <div class="kit__grid" id="kitGrid"></div>
+        <p class="hint" id="kitNote" role="status"></p>
+      </div>
+      <div class="kit">
+        <div class="kit__head">
+          <span class="lbl">Captions for each platform</span>
+          <button type="button" class="btn btn--ghost btn--small" id="kitSuggest">Suggest all again</button>
+        </div>
+        <span class="hint">Written from the summary and keywords. Edit freely: your changes are saved with the story.</span>
+        <div class="caps" id="kitCaps"></div>
+      </div>
       <details class="guide" open>
         <summary>Getting traffic from this story</summary>
         <ul class="tips">
@@ -382,6 +433,37 @@
           <li><b>Rhythm:</b> one story every two weeks is better than many at once. Use the publish date to schedule them in advance.</li>
         </ul>
       </details>
+    </section>
+
+    <!-- SHARE -->
+    <section class="sec" id="s-share">
+      <h2 class="sec__title">Share this story</h2>
+      <p class="sec__sub" id="shNote">Save and publish the story to email it to subscribers or post it on Instagram and Facebook.</p>
+      <div class="share-grid">
+        <div class="share-box">
+          <h3 class="share-box__title">Email to subscribers</h3>
+          <p class="share-box__text" id="nlInfo">…</p>
+          <div class="share-box__btns">
+            <button type="button" class="btn btn--ghost btn--small" id="nlTest" disabled>Send a test to me</button>
+            <button type="button" class="btn btn--small" id="nlSend" disabled>Send to subscribers</button>
+          </div>
+          <p class="share-box__msg" id="nlMsg" role="status"></p>
+          <ul class="share-log" id="nlLog"></ul>
+        </div>
+        <div class="share-box">
+          <h3 class="share-box__title">Post to Instagram &amp; Facebook</h3>
+          <p class="share-box__text" id="soInfo">…</p>
+          <div class="share-box__checks">
+            <label><input type="checkbox" id="soIG" checked> Instagram <span class="hint">(post picture + the Instagram caption above)</span></label>
+            <label><input type="checkbox" id="soFB" checked> Facebook <span class="hint">(link to the story + the Facebook caption)</span></label>
+          </div>
+          <div class="share-box__btns">
+            <button type="button" class="btn btn--small" id="soPost" disabled>Post now</button>
+          </div>
+          <p class="share-box__msg" id="soMsg" role="status"></p>
+          <ul class="share-log" id="soLog"></ul>
+        </div>
+      </div>
     </section>
   </form>
 </div>
@@ -395,6 +477,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/admin/journal-share.js?v=2"></script>
 <script>
 (function() {
   const MODE = {{ mode | tojson }};
@@ -407,7 +490,7 @@
   const $ = id => document.getElementById(id);
   const FIELDS = ['title','slug','category','excerpt','body','hero_image','hero_alt','hero_caption','author','tags',
                   'cta_label','cta_url','focus_keyword','secondary_keywords','seo_title','meta_description','og_image','social_caption'];
-  let slugTouched = MODE === 'edit', dirty = false, products = [], related = new Set(), savedStatus = 'draft';
+  let slugTouched = MODE === 'edit', dirty = false, products = [], related = new Set(), savedStatus = 'draft', kit = null;
 
   function expired(s) { if (s !== 401) return false; localStorage.removeItem('maison_admin_auth'); location.href = '/admin/login'; return true; }
   function slugify(t) { return (t || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 90); }
@@ -558,6 +641,7 @@
     $('serpTitle').textContent = seoTitle.length > 62 ? seoTitle.slice(0, 60) + '…' : seoTitle;
     $('serpDesc').textContent = desc.length > 158 ? desc.slice(0, 155) + '…' : (desc || 'Add a meta description.');
     $('socTitle').textContent = seoTitle; $('socDesc').textContent = desc.slice(0, 110);
+    if (kit) kit.refresh();
     const shareImg = $('og_image').value.trim() || $('hero_image').value.trim();
     $('socImg').style.backgroundImage = shareImg ? 'url("' + shareImg.replace(/"/g, '%22') + '")' : '';
 
@@ -624,6 +708,116 @@
     markDirty(); refresh();
   });
 
+  // ── social kit ──
+  if (window.MHJournalShare) {
+    kit = MHJournalShare.init({
+      $, upload, copy, onEdit: markDirty,
+      getData: () => ({ title: $('title').value.trim(), category: $('category').value.trim(), excerpt: $('excerpt').value.trim(),
+                        body: ta.value, slug: $('slug').value.trim(), hero: $('hero_image').value.trim(), og: $('og_image').value.trim(),
+                        tags: $('tags').value, focus: $('focus_keyword').value.trim() }),
+      setShareImage: url => {
+        $('og_image').value = url;
+        showImg(document.querySelector('.img-w[data-img="og_image"]'), url);
+        markDirty(); refresh();
+      }
+    });
+    if (MODE !== 'edit') kit.setCaptions('');
+  }
+
+  // ── share: email subscribers + post to Instagram / Facebook ──
+  function when(iso) { const d = new Date(iso); return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + d.toTimeString().slice(0, 5); }
+  function msg(id, text, cls) { const m = $(id); m.textContent = text || ''; m.className = 'share-box__msg' + (cls ? ' ' + cls : ''); }
+  async function api(url, method, body) {
+    const r = await fetch(url, { method: method || 'GET', headers, body: body ? JSON.stringify(body) : undefined });
+    if (expired(r.status)) throw new Error('Signed out');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok && r.status !== 207) throw new Error(d.error || ('status ' + r.status));
+    return d;
+  }
+  function li(list, html) { const x = document.createElement('li'); x.innerHTML = html; list.appendChild(x); }
+  async function picture(fmt) {
+    if (!kit) throw new Error('The Social kit is not available');
+    const blob = await kit.jpeg(fmt);
+    return upload(new File([blob], kit.fileName(fmt), { type: 'image/jpeg' }));
+  }
+  function readyToShare() {
+    if (dirty) { status('Save your changes first, so what you share matches the story', 'err'); return false; }
+    return true;
+  }
+  let shareState = { nl: null, so: null };
+  async function shareInfo() {
+    const live = POST_ID && savedStatus === 'published' && !(new Date($('published_at').value) > new Date());
+    $('shNote').textContent = !POST_ID ? 'Save the story first.' :
+      live ? 'The story is live. Share it by email and on social media.' :
+      'Publish the story first (scheduled stories can be shared once they are live).';
+    if (!POST_ID) return;
+    try {
+      const [nl, so] = await Promise.all([api('/api/admin/journal/' + POST_ID + '/newsletter'), api('/api/admin/journal/' + POST_ID + '/social')]);
+      shareState = { nl, so };
+      // email
+      $('nlLog').textContent = '';
+      if (nl.ready === false) { $('nlInfo').textContent = nl.error; }
+      else {
+        $('nlInfo').textContent = nl.sent ? 'Already sent to subscribers (each story can be sent once).' :
+          (nl.subscribers ? nl.subscribers + ' confirmed subscriber' + (nl.subscribers === 1 ? '' : 's') + ' will receive the title, summary, a picture and a "Read the Story" button.' :
+           'No confirmed subscribers yet. They appear in Admin → Subscribers as people sign up.');
+        (nl.sends || []).forEach(x => li($('nlLog'), (x.kind === 'test' ? 'Test to ' + esc(x.sent_by) : 'Sent to ' + x.sent + ' of ' + x.recipients + (x.failed ? ' (' + x.failed + ' failed)' : '') + (x.status === 'sending' ? ' · sending…' : '')) + ' · ' + when(x.created_at)));
+      }
+      $('nlTest').disabled = !(nl.ready && nl.admin_email);
+      $('nlTest').title = nl.admin_email ? 'Sends the email to ' + nl.admin_email : '';
+      $('nlSend').disabled = !(nl.ready && live && !nl.sent && nl.subscribers);
+      $('nlSend').hidden = !!nl.sent;
+      $('nlSend').textContent = nl.subscribers ? 'Send to ' + nl.subscribers + ' subscriber' + (nl.subscribers === 1 ? '' : 's') : 'Send to subscribers';
+      // social
+      $('soLog').textContent = '';
+      if (so.ready === false) { $('soInfo').textContent = so.error; }
+      else if (!so.connected) { $('soInfo').innerHTML = 'Not connected yet. Connect once in <a href="/admin/social">Admin → Social accounts</a>.'; }
+      else { $('soInfo').textContent = 'Posting as @' + (so.ig_username || '') + ' and the Page “' + (so.page_name || '') + '”.'; }
+      (so.posts || []).forEach(x => li($('soLog'), (x.platform === 'instagram' ? 'Instagram' : 'Facebook') + ': ' +
+        (x.status === 'posted' ? (x.permalink ? '<a href="' + esc(x.permalink) + '" target="_blank" rel="noopener">posted</a>' : 'posted') : 'failed, ' + esc(x.error)) + ' · ' + when(x.created_at)));
+      $('soPost').disabled = !(so.ready && so.connected && live);
+    } catch (e) { $('nlInfo').textContent = $('soInfo').textContent = 'Could not load: ' + e.message; }
+  }
+  $('nlTest').addEventListener('click', async () => {
+    if (!readyToShare()) return;
+    $('nlTest').disabled = true; msg('nlMsg', 'Preparing the picture and sending…');
+    try {
+      const image_url = await picture('link').catch(() => '');
+      const d = await api('/api/admin/journal/' + POST_ID + '/newsletter', 'POST', { kind: 'test', image_url });
+      msg('nlMsg', 'Test sent to ' + d.to + '. Check your inbox.', 'ok');
+    } catch (e) { msg('nlMsg', 'Not sent: ' + e.message, 'err'); }
+    shareInfo();
+  });
+  $('nlSend').addEventListener('click', async () => {
+    if (!readyToShare()) return;
+    const n = (shareState.nl || {}).subscribers || 0;
+    if (!confirm('Send “' + $('title').value.trim() + '” to ' + n + ' subscriber' + (n === 1 ? '' : 's') + ' now?\n\nEach story can be sent only once. Tip: send a test to yourself first.')) return;
+    $('nlSend').disabled = true; msg('nlMsg', 'Preparing the picture and sending…');
+    try {
+      const image_url = await picture('link').catch(() => '');
+      const d = await api('/api/admin/journal/' + POST_ID + '/newsletter', 'POST', { kind: 'all', image_url });
+      msg('nlMsg', 'Sending to ' + d.recipients + ' subscribers. It takes a minute; the result appears below.', 'ok');
+      setTimeout(shareInfo, 8000);
+    } catch (e) { msg('nlMsg', 'Not sent: ' + e.message, 'err'); }
+    shareInfo();
+  });
+  $('soPost').addEventListener('click', async () => {
+    if (!readyToShare()) return;
+    const platforms = [$('soIG').checked && 'instagram', $('soFB').checked && 'facebook'].filter(Boolean);
+    if (!platforms.length) { msg('soMsg', 'Tick Instagram, Facebook or both.', 'err'); return; }
+    const capIG = $('social_caption').value.trim(), capFB = kit ? kit.caption('facebook') : '';
+    if (platforms.includes('instagram') && !capIG) { msg('soMsg', 'Write the Instagram caption first (Social media section).', 'err'); return; }
+    if (!confirm('Post “' + $('title').value.trim() + '” to ' + platforms.map(p => p === 'instagram' ? 'Instagram' : 'Facebook').join(' and ') + ' now?')) return;
+    $('soPost').disabled = true; msg('soMsg', 'Posting… (up to a minute)');
+    try {
+      const image_url = platforms.includes('instagram') ? await picture('instagram') : '';
+      const d = await api('/api/admin/journal/' + POST_ID + '/social', 'POST', { platforms, image_url, caption_instagram: capIG, caption_facebook: capFB });
+      const parts = Object.entries(d.results || {}).map(([p, r]) => (p === 'instagram' ? 'Instagram' : 'Facebook') + (r.ok ? ' ✓' : ': ' + r.error));
+      msg('soMsg', parts.join(' · '), d.success ? 'ok' : 'err');
+    } catch (e) { msg('soMsg', 'Not posted: ' + e.message, 'err'); }
+    shareInfo();
+  });
+
   // ── load / save ──
   function buttons() {
     const live = savedStatus === 'published';
@@ -636,6 +830,7 @@
     $('published_at').value = toLocalInput(p.published_at);
     savedStatus = p.status || 'draft'; setStatus(savedStatus);
     related = new Set((p.related_products || '').split(',').map(s => s.trim()).filter(Boolean));
+    if (kit) kit.setCaptions(p.social_captions || '');
     document.querySelectorAll('.img-w').forEach(b => showImg(b, $(b.dataset.img).value));
     const v = $('viewLive'); v.href = '/journal/' + p.slug; v.hidden = savedStatus !== 'published';
     buttons();
@@ -647,6 +842,7 @@
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { status(d.error || 'Could not load this article', 'err'); return; }
     fill(d.post); dirty = false; status('All changes saved', 'ok'); refresh();
+    shareInfo();
   }
   async function save(targetStatus) {
     const payload = {};
@@ -654,6 +850,7 @@
     payload.status = targetStatus;
     payload.is_featured = $('is_featured').checked;
     payload.related_products = [...related].join(', ');
+    if (kit) payload.social_captions = kit.captionsJSON();
     const pub = $('published_at').value;
     payload.published_at = pub ? new Date(pub).toISOString() : (targetStatus === 'published' ? new Date().toISOString() : null);
     if (!payload.title.trim()) { status('Please add a title first', 'err'); $('title').focus(); return; }
@@ -671,6 +868,7 @@
       fill(d.post || payload);
       const sched = targetStatus === 'published' && pub && new Date(pub) > new Date();
       status(targetStatus === 'published' ? (sched ? 'Saved and scheduled ✓' : 'Published ✓ Live on the Journal') : 'Saved as draft ✓', 'ok');
+      shareInfo();
     } catch (e) { status('Not saved: ' + e.message, 'err'); }
     finally { ['saveDraft', 'savePublish'].forEach(id => $(id).disabled = false); }
   }

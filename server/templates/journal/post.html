@@ -140,6 +140,33 @@
     .article-hero__caption { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { .article-hero__img { animation: none; transform: none; } }
+
+  /* Header "beside the title": the picture is shown whole and at close to its real size,
+     never stretched, so a small or upright picture stays sharp. */
+  .article-hero--split {
+    align-items: center; justify-content: flex-start;
+    background: radial-gradient(ellipse at 72% 48%, #3a1d0e 0%, #1a0f08 45%, #0a0a08 80%);
+  }
+  .article-hero--split .article-hero__veil { display: none; }
+  .article-hero--split .article-hero__img {
+    inset: auto; left: auto; right: 7vw; top: calc(50% + 3.5rem);
+    width: auto; height: auto; max-width: 40vw; max-height: min(62vh, 62dvh, 1100px);
+    object-fit: contain; border-radius: 14px;
+    box-shadow: 0 30px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(233,219,144,.18);
+    transform: translateY(-50%); animation: splitSettle 1.6s cubic-bezier(.2,.7,.2,1) both;
+  }
+  @keyframes splitSettle { from { opacity: 0; transform: translateY(-48%); } to { opacity: 1; transform: translateY(-50%); } }
+  .article-hero--split .article-hero__content { text-align: left; max-width: 44vw; margin-right: auto; }
+  .article-hero--split .article-hero__caption { right: 7vw; bottom: 1.2rem; }
+  @media (max-width: 768px) {
+    .article-hero--split { flex-direction: column; justify-content: flex-end; padding-top: 7rem; }
+    .article-hero--split .article-hero__img {
+      position: relative; right: auto; top: auto; display: block; max-width: 78vw; max-height: 46vh; max-height: 46dvh;
+      margin: 0 auto 1.6rem; transform: none; animation: none;
+    }
+    .article-hero--split .article-hero__content { max-width: none; margin: 0; text-align: center; }
+  }
+  @media (prefers-reduced-motion: reduce) { .article-hero--split .article-hero__img { animation: none; } }
 </style>
 {% endblock %}
 
@@ -147,7 +174,7 @@
 {% set _url = site_url ~ '/journal/' ~ post.slug %}
 <div class="read-progress" id="readProgress"></div>
 <main class="article" id="journalArticle">
-  <header class="article-hero">
+  <header class="article-hero{% if post.hero_layout == 'split' %} article-hero--split{% endif %}">
     <img class="article-hero__img" src="{{ post.hero_image }}" alt="{{ post.hero_alt or post.title }}" fetchpriority="high">
     <div class="article-hero__veil"></div>
     <div class="article-hero__content">

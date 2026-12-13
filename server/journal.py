@@ -203,8 +203,11 @@ TEXT_FIELDS = (
     "title", "slug", "excerpt", "body", "category", "author", "hero_image", "hero_alt",
     "hero_caption", "seo_title", "meta_description", "focus_keyword", "secondary_keywords",
     "og_image", "social_caption", "cta_label", "cta_url", "tags", "related_products",
-    "social_captions",
+    "social_captions", "hero_layout",
 )
+# Header layouts: "" = full-width picture; "split" = picture shown whole beside the title
+# (for small or upright pictures that would look soft stretched across the screen).
+HERO_LAYOUTS = {"", "split"}
 # Platforms whose caption may be saved in `social_captions` (a JSON object as text).
 CAPTION_KEYS = {"facebook", "linkedin", "x", "pinterest_title", "pinterest", "tiktok", "whatsapp"}
 STATUSES = {"draft", "published"}
@@ -228,6 +231,8 @@ def validate_payload(body: dict, *, creating: bool):
                 or not set(caps) <= CAPTION_KEYS or not all(isinstance(v, str) for v in caps.values())):
             return None, "Social captions are not valid"
         out["social_captions"] = json.dumps({k: v for k, v in caps.items() if v.strip()}, ensure_ascii=False)
+    if out.get("hero_layout", "") not in HERO_LAYOUTS:
+        return None, "Header layout must be full width or beside the title"
     if creating or "title" in out:
         if not out.get("title"):
             return None, "Title is required"

@@ -5319,13 +5319,14 @@ def _journal_db_error(e: Exception) -> JSONResponse:
 
 
 async def _journal_write(make_query, data: dict):
-    """Insert/update an article. If the `social_captions` column is missing (migration 020
-    not run yet), save everything else rather than failing the whole save."""
+    """Insert/update an article. If a newer optional column is missing (`social_captions`,
+    migration 020; `hero_layout`, migration 021), save everything else rather than failing."""
     try:
         return await _db(make_query(data))
     except Exception as e:
-        if "social_captions" in data and "social_captions" in str(e):
-            return await _db(make_query({k: v for k, v in data.items() if k != "social_captions"}))
+        missing = [c for c in ("social_captions", "hero_layout") if c in data and c in str(e)]
+        if missing:
+            return await _journal_write(make_query, {k: v for k, v in data.items() if k not in missing})
         raise
 
 

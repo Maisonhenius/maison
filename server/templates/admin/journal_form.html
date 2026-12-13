@@ -278,6 +278,16 @@
           <span class="hint">A small line shown in the corner of the picture.</span>
         </div>
       </div>
+      <div class="row" style="margin-top:1.2rem">
+        <div class="fld">
+          <label for="hero_layout">Header layout</label>
+          <select id="hero_layout">
+            <option value="">Full width: the picture fills the whole header</option>
+            <option value="split">Beside the title: the picture is shown whole, in a frame</option>
+          </select>
+          <span class="hint">Full width needs a large, wide picture (at least 2400 pixels wide). Choose "Beside the title" for a smaller or upright picture, so it stays sharp.</span>
+        </div>
+      </div>
     </section>
 
     <!-- DETAILS -->
@@ -489,7 +499,7 @@
   const headers = { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' };
   const $ = id => document.getElementById(id);
   const FIELDS = ['title','slug','category','excerpt','body','hero_image','hero_alt','hero_caption','author','tags',
-                  'cta_label','cta_url','focus_keyword','secondary_keywords','seo_title','meta_description','og_image','social_caption'];
+                  'cta_label','cta_url','focus_keyword','secondary_keywords','seo_title','meta_description','og_image','social_caption','hero_layout'];
   let slugTouched = MODE === 'edit', dirty = false, products = [], related = new Set(), savedStatus = 'draft', kit = null;
 
   function expired(s) { if (s !== 401) return false; localStorage.removeItem('maison_admin_auth'); location.href = '/admin/login'; return true; }

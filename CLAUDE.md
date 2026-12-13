@@ -342,6 +342,7 @@ Three layers near the top of `server/app.py`:
 - Article bodies are simple marks (`## `, `**`, `[text](url)`, `![alt](url "caption")`…) rendered by `journal.render_body()`, which escapes everything first. Never render `post.body` with `| safe`.
 - Journal nav link lives in all three nav places (layout nav, index hero nav, `#mobileNav`) + footer links.
 - Tests: `server/tests/test_journal.py` (pure helpers, no DB).
+- **Owner rule (2026-12-13): never name the founder in Journal stories — write "The Founder".** Story photos live in `assets/pictures/Journal/` (WebP). Pictures inside stories are shown whole (`width:auto; max-height:620px`), never cropped. 2026-12-13: 3 Notes Dubai stories added from the owner's press releases (Notes Dubai 21–23 Jan 2027, Stand 1-H14B); the press-release lineup photo had a "GUT OF CONTROL" label typo, fixed in `beyond-borders-notes-dubai.webp`.
 
 ## Warehouse / Fulfilment portal + Team access (step 1, 2026-11-26, migration 014)
 

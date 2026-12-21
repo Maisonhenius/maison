@@ -287,7 +287,7 @@
       "author": {"@type": "Organization", "name": {{ (post.author or 'Maison Henius') | tojson }}, "url": "{{ site_url }}"},
       "publisher": {"@type": "Organization", "name": "Maison Henius", "logo": {"@type": "ImageObject", "url": "{{ site_url }}/static/assets/images/logo-crest-gold.png"}}
       {%- if related_products %},
-      "mentions": [{% for p in related_products %}{"@type": "Product", "name": {{ p.name | tojson }}, "url": "{{ site_url }}/products/{{ p.slug }}"}{% if not loop.last %},{% endif %}{% endfor %}]
+      "mentions": [{% for p in related_products %}{"@type": "WebPage", "name": {{ p.name | tojson }}, "url": "{{ site_url }}/products/{{ p.slug }}"}{% if not loop.last %},{% endif %}{% endfor %}]
       {%- endif %}
     },
     {

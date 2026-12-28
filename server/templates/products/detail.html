@@ -475,6 +475,7 @@
     }
   }
 </style>
+
 {% endblock %}
 
 {% block content %}
@@ -618,6 +619,37 @@
       {% endfor %}
     </div>
   </section>
+
+  {# Product structured data for Google (price, stock, photo). Sets and
+     products without a public price are left out on purpose. #}
+  {% if product.show_price and not is_product_set(product) %}
+  {% set _ld_img = product.card_image | product_image %}
+  {% set _ld_img = (_ld_img if _ld_img.startswith('http') else site_url ~ _ld_img) | replace(' ', '%20') | replace('&', '%26') %}
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    "name": {{ product.name | tojson }},
+    "description": {{ (product.description or product.character or product.name) | tojson }},
+    "image": [{{ _ld_img | tojson }}],
+    "url": "{{ site_url }}/products/{{ product.slug }}",
+    {%- if product.sku %}
+    "sku": {{ product.sku | tojson }},
+    {%- endif %}
+    "category": {{ (product.family ~ ' Eau de Parfum') | tojson }},
+    "brand": {"@type": "Brand", "name": "Maison Henius"},
+    "offers": {
+      "@type": "Offer",
+      "url": "{{ site_url }}/products/{{ product.slug }}",
+      "priceCurrency": "USD",
+      "price": "{{ '%.2f' | format(product.price) }}",
+      "availability": "{{ 'https://schema.org/InStock' if product.in_stock else 'https://schema.org/OutOfStock' }}",
+      "itemCondition": "https://schema.org/NewCondition",
+      "seller": {"@type": "Organization", "name": "Maison Henius"}
+    }
+  }
+  </script>
+  {% endif %}
 {% endblock %}
 
 {% block scripts %}
